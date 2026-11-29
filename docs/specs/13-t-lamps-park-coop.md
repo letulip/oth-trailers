@@ -71,7 +71,7 @@ it is parked where it stands. Turned over, it is put back on its wheels in place
 **Hitch again – never by itself.** Back up until the car's hitch is within 0.2 m of the coupling across the ground and
 0.25 m in height, under 1 m/s: «T – hitch» on the screen; nothing happens until T. T: the jockey wheel lifts, the joint is made as at building (the trailer turned to
 the car about the coupling, connected, turned back) so its limits are centred on the car, and a gap is closed over 0.5 s
-by a spring before it locks. The Z drawbar is rebuilt for this car's hitch height (spec 12: the wheels are the same on
+by the joint's linear limit – first the gap itself, shrinking to none – before it locks. The Z drawbar is rebuilt for this car's hitch height (spec 12: the wheels are the same on
 every car). Any car may hitch any parked trailer.
 
 **Far away.** T on a car with your trailer parked elsewhere: «Your trailer is parked x m away (Ctrl+T removes it)».
@@ -127,11 +127,12 @@ keeps none from another's session (spec 09's rule).
 data goes between players only in each player's custom properties in the Photon room; the host runs every car's physics.
 
 **The host's trailers are the real ones.** Each player with the mod writes one property, `trailer`:
-`v=1;want=<S|M|L|none>;act=<n>` – what they want and a counter of their T presses (hitch, park, hitch again, remove). The
+`v=1;p=<raw>;want=<S|M|L>;act=<T>,<ST>,<CT>` – who they are, what they want and a counter of their presses of each key (hitch, park, hitch again, the size, remove). The
 host acts on it with its copy of that player's car (the same checks as solo), simulates every trailer – hitched behind any
 car, or parked – and publishes in its own property what exists:
 `v=1;host=1;t=<id>:<size>:<owner raw>:<car network id or 0>[:<x>,<y>,<z>,<yaw> when parked]`, the parked pose at most
-twice a second while it moves. A refusal goes back as `refused=<raw>:<reason>` and shows on that player's screen. No host
+twice a second while it moves. What the host's checks say to a player (a refusal, «Trailer M hitched») goes back as
+`say=<raw>:<n>:<text>` and shows on that player's screen once per n. No host
 flag within 5 s, or a host without the mod: T says «The host has no trailer mod: towing is off here».
 
 **The guests draw.** A guest builds every trailer the host lists, its own included, without physics:
@@ -139,7 +140,8 @@ flag within 5 s, or a host without the mod: T says «The host has no trailer mod
 - hitched: drawn from the drawn car's hitch; the drawbar points at the coupling, the axle follows the coupling's path
   (a trailing arm: the axle moves only along the trailer's own length), pitch and roll from rays under its wheels; the
   wheels turn with the ground speed; the lamps follow that car;
-- parked: at the host's pose, eased over 0.2 s between updates.
+- parked: at the host's pose, eased over 0.2 s between updates. Its wheels and the Z are built from the guest's own
+  car (the copy of a car's wheels the trailer always wears), so it is built again when the guest changes car.
 
 **What this tests.** The host's car and the host's view are exact. A guest's own car is pulled by the trailer only in the
 host's physics: the guest's prediction does not know the pull, so the host's snapshots correct it, more under hard pulls
@@ -154,7 +156,7 @@ host's physics: the guest's prediction does not know the pull, so the host's sna
 - `parked at (x, y, z), jockey wheel on '<ground>'`, «kept: n trailers in Parked.cfg for '<profile>' on '<map>'», «loaded:
   n parked, held until the ground answers / let go», «map icon: world-to-map checked against the game's pin, off by x px», «asleep / awake», «hitched again by '<car>' (gap x m, the joint
   centred on the car)», «removed: …»;
-- co-op: «host flag seen / missing after 5 s», «player N wants M; built / refused: …», «guest: drawing n trailers
+- co-op: «host flag seen / missing after 5 s», «player N pressed T, wants M …», «to player N: «…»» (the `say=` field), «guest: drawing n trailers
   (hitched h, parked p)», and on a guest each second «own car corrected k times» beside the towing.
 
 ## Run
