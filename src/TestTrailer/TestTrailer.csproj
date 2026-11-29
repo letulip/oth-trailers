@@ -19,6 +19,8 @@
   <ItemGroup>
     <!-- Authors' trailer bodies baked by tools/bake_model.py (spec 11) -->
     <EmbeddedResource Include="Models/*.bin" LogicalName="TestTrailer.Models.%(Filename).bin" />
+    <!-- The owner's map icon (spec 15) -->
+    <EmbeddedResource Include="Icons/*.png" LogicalName="TestTrailer.Icons.%(Filename).png" />
   </ItemGroup>
 
   <ItemGroup>
@@ -44,6 +46,10 @@
     <Reference Include="$(Il2CppAssemblies)/UnityEngine.PhysicsModule.dll" Private="false" />
     <Reference Include="$(Il2CppAssemblies)/UnityEngine.TerrainPhysicsModule.dll" Private="false" />
     <Reference Include="$(Il2CppAssemblies)/UnityEngine.TerrainModule.dll" Private="false" />
+    <Reference Include="$(Il2CppAssemblies)/UnityEngine.ImageConversionModule.dll" Private="false" />
+    <Reference Include="$(Il2CppAssemblies)/UnityEngine.UI.dll" Private="false" />
+    <Reference Include="$(Il2CppAssemblies)/UnityEngine.UIModule.dll" Private="false" />
+    <Reference Include="$(Il2CppAssemblies)/Il2CppJBooth.MicroSplat.Core.dll" Private="false" />
   </ItemGroup>
 
 </Project>

@@ -11,6 +11,37 @@ namespace TestTrailer
     // drives: its NetworkObject's input authority is this player's (OverlandNetworkRunner.LocalPlayerRef)
     internal static class Cars
     {
+        // The car a player drives (its network object's input authority is that player's PlayerRef), or null
+        public static Car OfPlayer(int raw)
+        {
+            if (raw < 0)
+                return null;
+            foreach (var car in All)
+            {
+                try
+                {
+                    if (car.Alive && car.Driver() == raw)
+                        return car;
+                }
+                catch (Exception)
+                {
+                    // a car on its way out
+                }
+            }
+            return null;
+        }
+
+        // The car with that network object id in this game, or null
+        public static Car OfNetwork(uint id)
+        {
+            if (id == 0u)
+                return null;
+            foreach (var car in All)
+                if (car.Alive && car.NetId == id)
+                    return car;
+            return null;
+        }
+
         private static readonly List<Car> All = new();
         private static int _frame;
 
@@ -77,6 +108,23 @@ namespace TestTrailer
 
     internal sealed class Car
     {
+        // The car's network object's id (NetworkId.Raw), the same in every game of the session; 0 unread
+        public uint NetId
+        {
+            get
+            {
+                try
+                {
+                    var network = _vehicle.Object;
+                    return network != null ? network.Id.Raw : 0u;
+                }
+                catch (Exception)
+                {
+                    return 0u;
+                }
+            }
+        }
+
         public readonly Transform Root;
         public readonly string Name;
         private readonly VehicleBase _vehicle;

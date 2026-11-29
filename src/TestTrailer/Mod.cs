@@ -4,19 +4,19 @@ using System.Diagnostics;
 using HarmonyLib;
 using MelonLoader;
 using UnityEngine;
-using UnityEngine.SceneManagement;
 using Il2Cpp;
 using Il2CppVehiclePhysics;
 
-[assembly: MelonInfo(typeof(TestTrailer.Mod), "TestTrailer", "0.0.7", "letulip")]
+[assembly: MelonInfo(typeof(TestTrailer.Mod), "TestTrailer", "0.0.18", "letulip")]
 [assembly: MelonGame]
 
 namespace TestTrailer
 {
-    // A test bench for trailers (docs/test-trailer.md). 0.0.4 is its stages 0 to 4: the probe (what the game's physics
-    // and Fusion run, this player's car's body, hitch point, wheels' ground, layer row, keys – logs only) and a box
-    // on wheels towed behind this player's car as a body of its own (solo or host). Nothing is sent and nothing goes
-    // into the save.
+    // A test bench for trailers (docs/test-trailer.md). 0.0.8 (spec 13): T puts a trailer behind this player's car,
+    // unhitches and parks it, hitches it again; tail, brake and reverse lamps following the car's; a parked trailer on the
+    // map and kept between sessions in our own file. 0.0.9: co-op, first step – the host simulates every trailer, the
+    // guests draw them; data between players only in each player's Photon room property `trailer` (Coop). The game's save
+    // is never read or written; the game's save folders are copied as they are at each game start (Backups).
     public class Mod : MelonMod
     {
         private static MelonPreferences_Category _prefs;
@@ -25,15 +25,26 @@ namespace TestTrailer
 
         public override void OnInitializeMelon()
         {
+            // First of all, before any world loads: the game's saves copied (on a thread of their own)
+            Backups.Start();
             _prefs = MelonPreferences.CreateCategory("TestTrailer");
-            Key = _prefs.CreateEntry("Key", "N",
-                description: "The key that hitches and unhitches the test trailer while driving; with Shift it picks the next size (S, M, L)");
+            Key = _prefs.CreateEntry("Key", "T",
+                description: "The trailer's key while driving: puts a trailer behind the car, unhitches and parks it, hitches a parked one; with Shift the next size (S, M, L); with Ctrl removes it");
             ProbeKey = _prefs.CreateEntry("ProbeKey", "F11",
                 description: "The key that writes the probe into the log again while driving");
             LitShader = _prefs.CreateEntry("LitShader", false,
                 description: "Draw the box with Unity's plain URP Lit shader instead of a copy of the car body's material");
-            LoggerInstance.Msg($"TestTrailer loaded: {Key.Value} hitches the test trailer (solo or host, standing), Shift+{Key.Value} the next size, " +
-                               $"{ProbeKey.Value} the probe again");
+            // 0.0.7 and before used N: the trailer is T now (spec 13), the old default moved over once
+            string moved = "";
+            if (string.Equals(Key.Value?.Trim(), "N", StringComparison.OrdinalIgnoreCase))
+            {
+                Key.Value = "T";
+                _prefs.SaveToFile(false);
+                moved = " (the preferences' Key was N, the old default: moved to T)";
+            }
+            LoggerInstance.Msg($"TestTrailer loaded: {Key.Value} puts a trailer behind the car, unhitches and parks it, hitches a parked one (solo or host, standing){moved}; " +
+                               $"Shift+{Key.Value} the next size, Ctrl+{Key.Value} removes it; {ProbeKey.Value} the probe again; " +
+                               "co-op: the host simulates every trailer, the guests draw them (the room property 'trailer')");
         }
 
         public override void OnUpdate()
@@ -41,32 +52,18 @@ namespace TestTrailer
             Once.Guard("tracking the cars", Cars.Tick);
             Once.Guard("the probe", Probe.Tick);
             Once.Guard("the keys", Keys.Tick);
+            // its first step: whether the active scene changed (a new world, the main menu), before any check of the trailer
             Once.Guard("the trailer", Trailer.Tick);
-            Once.Guard("the scene watch", SceneWatch.Tick);
         }
 
         public override void OnLateUpdate()
         {
             Once.Guard("the trailer's wheels", Trailer.LateTick);
         }
-    }
 
-    // The trailer goes when the active scene changes (a new world, the main menu), not at every additive unload: the active
-    // scene's handle, polled twice a second
-    internal static class SceneWatch
-    {
-        private static int _frame, _handle;
-        private static bool _known;
-
-        public static void Tick()
+        public override void OnApplicationQuit()
         {
-            if (++_frame % 30 != 0)
-                return;
-            int handle = SceneManager.GetActiveScene().handle;
-            if (_known && handle != _handle)
-                Trailer.Remove("the active scene changed");
-            _handle = handle;
-            _known = true;
+            Once.Guard("keeping the trailer on leaving", Trailer.Quit);
         }
     }
 

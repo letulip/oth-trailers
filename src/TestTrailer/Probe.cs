@@ -314,9 +314,9 @@ namespace TestTrailer
         }
 
         // The game's keys: every binding of every action map of the game's input actions (the player's own rebinding
-        // first), looking for N, B, X and F11. Each read is named, so a null on the way says where it was; if the
+        // first), looking for T (the trailer's key since 0.0.8), N (before it), B, X and F11. Each read is named, so a null on the way says where it was; if the
         // bindings' fields cannot be read, the asset's JSON is searched instead (its paths, not the player's rebinding).
-        private static readonly string[] Wanted = { "n", "b", "x", "f11" };
+        private static readonly string[] Wanted = { "t", "n", "b", "x", "f11", "ctrl", "leftctrl", "rightctrl", "shift", "leftshift", "rightshift" };
 
         private static void KeysPart()
         {
@@ -425,6 +425,11 @@ namespace TestTrailer
                 used[key] = new List<string>();
             var binding = new System.Text.RegularExpressions.Regex("\\{[^{}]*\"path\"\\s*:\\s*\"<Keyboard>/([A-Za-z0-9]+)\"[^{}]*\\}");
             var action = new System.Text.RegularExpressions.Regex("\"action\"\\s*:\\s*\"([^\"]*)\"");
+            // The maps' own objects ({"name": …, "id": …, "actions": …}): a binding belongs to the last one before it
+            var map = new System.Text.RegularExpressions.Regex("\\{\\s*\"name\"\\s*:\\s*\"([^\"]+)\"\\s*,\\s*\"id\"\\s*:\\s*\"[^\"]*\"\\s*,\\s*\"actions\"");
+            var maps = new List<(int at, string name)>();
+            foreach (System.Text.RegularExpressions.Match m in map.Matches(json ?? ""))
+                maps.Add((m.Index, m.Groups[1].Value));
             int count = 0;
             foreach (System.Text.RegularExpressions.Match match in binding.Matches(json ?? ""))
             {
@@ -433,7 +438,11 @@ namespace TestTrailer
                 if (!used.ContainsKey(key))
                     continue;
                 var a = action.Match(match.Value);
-                used[key].Add(a.Success ? a.Groups[1].Value : "?");
+                string mapName = "?";
+                foreach (var (at, name) in maps)
+                    if (at < match.Index)
+                        mapName = name;
+                used[key].Add($"{mapName}/{(a.Success ? a.Groups[1].Value : "?")}");
             }
             Tell(used, $"{count} keyboard bindings found in the asset's JSON ({json?.Length ?? 0} characters; the player's rebinding not in it)");
         }
@@ -445,6 +454,24 @@ namespace TestTrailer
                     MelonLogger.Msg(P + $"keys: <Keyboard>/{key} is bound to {string.Join(", ", used[key])}");
             MelonLogger.Msg(P + $"keys: {what}; " +
                             string.Join(", ", Array.ConvertAll(Wanted, k => $"{k.ToUpperInvariant()} {(used[k].Count == 0 ? "free" : "used")}")));
+            // The trailer's keys work only while driving: what matters is whether the game's Driving map takes them
+            MelonLogger.Msg(P + $"keys: T: {Verdict(used["t"])} (the trailer's key, with Shift and Ctrl); N: {Verdict(used["n"])} (the key before 0.0.8)");
+            // Ctrl+T and Shift+T: our keys read the keyboard itself, so a game binding on Ctrl or Shift in Driving does not
+            // eat them, but it would also act (said here)
+            var ctrl = new List<string>(used["ctrl"]);
+            ctrl.AddRange(used["leftctrl"]);
+            ctrl.AddRange(used["rightctrl"]);
+            var shift = new List<string>(used["shift"]);
+            shift.AddRange(used["leftshift"]);
+            shift.AddRange(used["rightshift"]);
+            MelonLogger.Msg(P + $"keys: Ctrl: {Verdict(ctrl)}; Shift: {Verdict(shift)} (our Ctrl+T and Shift+T read the keyboard itself: a game binding there would act too, not take them)");
+        }
+
+        private static string Verdict(List<string> where)
+        {
+            bool driving = where.Exists(w => w.StartsWith("Driving/", StringComparison.OrdinalIgnoreCase));
+            string maps = where.Count == 0 ? "bound in no map" : string.Join(", ", where) + " only";
+            return driving ? $"{string.Join(", ", where)} – TAKEN while driving" : $"{maps}, free while driving";
         }
 
         // For a second after the probe: whether the car's jointed accessory bodies (the lantern, the pan, the whip lights

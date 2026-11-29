@@ -8,17 +8,32 @@ namespace TestTrailer
 {
     // An author's trailer body baked by tools/bake_model.py and embedded in the DLL (Models/<name>.bin): its mesh in the
     // trailer's space with the body's bottom at y 0 and its front at z 0 (back toward -z), one submesh per colour, a
-    // collider mesh of the body, and the measures the layout places it by (docs/specs/11-first-model.md). Read once;
+    // collider mesh of the body, and the measures the layout places it by (docs/specs/14-three-models.md). Read once;
     // nothing of Unity's is touched here, the meshes are made at hitching (Look.ModelMesh, Look.ModelHull).
     internal sealed class TrailerModel
     {
         public readonly string Name;
-        public float Length, Width, Height, AxleFromFront, WheelX, RailX, ArchFront, ArchBack, ArchTop;
+        public float Length, Width, Height, WheelX, RailX, ArchFront, ArchBack, ArchTop, RailFront, RailBack;
+        // Each axle behind the body's front, the foremost first; and where a spare wheel hangs: the middle of its inner
+        // face against the body's back
+        public float[] AxlesFromFront;
+        public N3[] Spares;
+        // The rear corner stands (OTHM v4): a post that slides down through its mount and a foot under it, as baked (the
+        // stand up, as for the road); the mod lowers them to the ground when parked
+        public readonly List<Stand> Stands = new();
+
+        public sealed class Stand
+        {
+            public float PostX, PostZ, PostBottom, PostTop, PostHalf, FootX, FootZ, FootHalfX, FootHalfZ, FootThick;
+        }
         public N3[] Positions, Normals;
+        // The texture layout: a box projection, 1 per 4 m (the car's dirt and damage textures go on it)
+        public System.Numerics.Vector2[] Uvs;
         public readonly List<(float r, float g, float b, float a, string material, int[] indices)> Parts = new();
         public N3[] ColliderPositions;
         public int[] ColliderIndices;
         public int Triangles;
+        public byte[] AoPng;
 
         private static readonly Dictionary<string, TrailerModel> Cache = new();
         private static readonly Dictionary<string, string> Failures = new();
@@ -42,21 +57,40 @@ namespace TestTrailer
                 if (Encoding.ASCII.GetString(reader.ReadBytes(4)) != "OTHM")
                     throw new InvalidDataException("not a baked model (no OTHM header)");
                 int version = reader.ReadInt32();
-                if (version != 1)
-                    throw new InvalidDataException($"version {version}, this build reads 1");
+                if (version != 5)
+                    throw new InvalidDataException($"version {version}, this build reads 5");
                 model = new TrailerModel(name)
                 {
                     Length = reader.ReadSingle(), Width = reader.ReadSingle(), Height = reader.ReadSingle(),
-                    AxleFromFront = reader.ReadSingle(), WheelX = reader.ReadSingle(), RailX = reader.ReadSingle(),
+                    WheelX = reader.ReadSingle(), RailX = reader.ReadSingle(),
                     ArchFront = reader.ReadSingle(), ArchBack = reader.ReadSingle(), ArchTop = reader.ReadSingle(),
+                    RailFront = reader.ReadSingle(), RailBack = reader.ReadSingle(),
                 };
+                model.AxlesFromFront = new float[reader.ReadInt32()];
+                for (int i = 0; i < model.AxlesFromFront.Length; i++)
+                    model.AxlesFromFront[i] = reader.ReadSingle();
+                if (model.AxlesFromFront.Length == 0)
+                    throw new InvalidDataException("no axle");
+                model.Spares = new N3[reader.ReadInt32()];
+                for (int i = 0; i < model.Spares.Length; i++)
+                    model.Spares[i] = new N3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+                int stands = reader.ReadInt32();
+                for (int i = 0; i < stands; i++)
+                    model.Stands.Add(new Stand
+                    {
+                        PostX = reader.ReadSingle(), PostZ = reader.ReadSingle(), PostBottom = reader.ReadSingle(), PostTop = reader.ReadSingle(),
+                        PostHalf = reader.ReadSingle(), FootX = reader.ReadSingle(), FootZ = reader.ReadSingle(), FootHalfX = reader.ReadSingle(),
+                        FootHalfZ = reader.ReadSingle(), FootThick = reader.ReadSingle(),
+                    });
                 int vertices = reader.ReadInt32();
                 model.Positions = new N3[vertices];
                 model.Normals = new N3[vertices];
+                model.Uvs = new System.Numerics.Vector2[vertices];
                 for (int i = 0; i < vertices; i++)
                 {
                     model.Positions[i] = new N3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
                     model.Normals[i] = new N3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+                    model.Uvs[i] = new System.Numerics.Vector2(reader.ReadSingle(), reader.ReadSingle());
                 }
                 int parts = reader.ReadInt32();
                 for (int p = 0; p < parts; p++)
@@ -82,6 +116,8 @@ namespace TestTrailer
                 model.ColliderIndices = new int[reader.ReadInt32()];
                 for (int i = 0; i < model.ColliderIndices.Length; i++)
                     model.ColliderIndices[i] = reader.ReadInt32();
+                // OTHM v5: the ambient-occlusion map baked on the atlas (PNG), the car shader's _AO_Texture
+                model.AoPng = reader.ReadBytes(reader.ReadInt32());
                 Cache[name] = model;
                 return model;
             }
@@ -93,9 +129,21 @@ namespace TestTrailer
             }
         }
 
+        // The axles' middle behind the body's front
+        public float AxleFromFront
+        {
+            get
+            {
+                float sum = 0f;
+                foreach (float a in AxlesFromFront)
+                    sum += a;
+                return sum / AxlesFromFront.Length;
+            }
+        }
+
         public string Describe() =>
             $"model '{Name}' (baked from the author's FBX: {Positions.Length} vertices, {Triangles} triangles, {Parts.Count} colours; " +
-            $"body {Length:0.00} x {Width:0.00} x {Height:0.00} m, the axle {AxleFromFront:0.00} m behind its front under the arches " +
-            $"(z {ArchFront:0.00}..{ArchBack:0.00} from the front, {ArchTop:0.00} m high), wheels at ±{WheelX:0.000} m, rails at ±{RailX:0.00} m)";
+            $"body {Length:0.00} x {Width:0.00} x {Height:0.00} m, axle{(AxlesFromFront.Length > 1 ? "s" : "")} {string.Join(", ", Array.ConvertAll(AxlesFromFront, a => a.ToString("0.00")))} m behind its front under the arches " +
+            $"(z {ArchFront:0.00}..{ArchBack:0.00} from the front, {ArchTop:0.00} m high), wheels at ±{WheelX:0.000} m, rails at ±{RailX:0.00} m (z {RailFront:0.00}..{RailBack:0.00}, as its own chassis), {Spares.Length} spare wheel{(Spares.Length == 1 ? "" : "s")})";
     }
 }

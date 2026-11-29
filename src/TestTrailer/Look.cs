@@ -20,9 +20,10 @@ namespace TestTrailer
         public TrailerModel Model;
         public string ModelWhy;
 
-        // The size takes the model's body: its length, width and height, and the drawbar that puts the model's axle (under
-        // its arches) where 11 % of the mass on the ball puts the axle, the centre of mass at the body's middle. Without
-        // the model the box stays, and why is logged.
+        // The size takes the model's body: its length, width, height and axles, and the drawbar that puts the model's axle
+        // (under its arches) where 11 % of the mass on the ball puts it with the centre of mass at the body's middle, at
+        // least the size's own drawbar (then the load is packed a little forward, Layout.LoadZ). Without the model the box
+        // stays, and why is logged.
         public static Preset Modelled(Preset preset, string model)
         {
             preset.Model = TrailerModel.Get(model, out preset.ModelWhy);
@@ -35,7 +36,8 @@ namespace TestTrailer
             // axle behind the body's middle by a; com z = a / (1 - 1 / (1 - tongue)); the front at -(-com z - L / 2)
             float a = m.AxleFromFront - m.Length / 2f;
             float comZ = a / (1f - 1f / (1f - Layout.Tongue));
-            preset.Drawbar = -comZ - m.Length / 2f;
+            preset.Drawbar = Math.Max(preset.Drawbar, -comZ - m.Length / 2f);
+            preset.Axles = m.AxlesFromFront.Length;
             return preset;
         }
     }
@@ -68,7 +70,7 @@ namespace TestTrailer
         public readonly Preset Preset;
         public readonly WheelSpec Wheels;
         public readonly float Ground, AxleY, RailBottom, LineY, FloorY, Step, StepStart, FenderY, Front, Back, AxleZ, WheelX, HubY, RailX;
-        public readonly float ComTarget, LoadHeight, Spacing, Lift, UnliftedStep;
+        public readonly float ComTarget, LoadHeight, LoadZ, Spacing, Lift, UnliftedStep;
         public readonly float[] Axles;
         public readonly N3 BodyCentre, BodySize, Com;
         public readonly bool Chamfered;
@@ -117,14 +119,22 @@ namespace TestTrailer
                 WheelX = preset.Model.WheelX;
                 RailX = preset.Model.RailX;
                 Chamfered = false;
+                // ... and its axles are where its arches are: the load goes fore or aft of the body's middle for the 11 %
+                Axles = Array.ConvertAll(preset.Model.AxlesFromFront, a => Front - a);
+                AxleZ = Front - preset.Model.AxleFromFront;
+                Spacing = Axles.Length > 1 ? Axles[0] - Axles[1] : 0f;
+                float want = AxleZ * (1f - Tongue);
+                LoadZ = Math.Clamp((want - BodyCentre.Z) / LoadShare, -preset.Length / 4f, preset.Length / 4f);
+                Com = new N3(0f, comY, BodyCentre.Z + LoadShare * LoadZ);
             }
         }
 
         // The lower edges' chamfer (M and L), and where the frame's rails end: square, as long as the body's flat bottom
         // (where the chamfers meet the floor); S's rails run full length. The ends stay square for lamps or shackles later.
         public float ChamferSize => Chamfered ? Math.Min(Chamfer, Preset.Height / 3f) : 0f;
-        public float RailFront => Front - ChamferSize;
-        public float RailBack => Back + ChamferSize;
+        // Under a model they are as long as its own chassis' rails were.
+        public float RailFront => Preset.Model != null ? Front + Preset.Model.RailFront : Front - ChamferSize;
+        public float RailBack => Preset.Model != null ? Front + Preset.Model.RailBack : Back + ChamferSize;
 
         public float TonguePercent => 100f * (Com.Z - AxleZ) / (0f - AxleZ);
 
@@ -144,9 +154,9 @@ namespace TestTrailer
     {
         public static readonly Preset[] Presets =
         {
-            new() { Name = "S", Length = 2.4f, Width = 1.4f, Height = 0.9f, Drawbar = 1.2f, Axles = 1, Mass = 350f },
+            Preset.Modelled(new() { Name = "S", Length = 2.4f, Width = 1.4f, Height = 0.9f, Drawbar = 1.2f, Axles = 1, Mass = 350f }, "S"),
             Preset.Modelled(new() { Name = "M", Length = 3.6f, Width = 1.8f, Height = 1.6f, Drawbar = 1.35f, Axles = 1, Mass = 800f }, "M"),
-            new() { Name = "L", Length = 4.6f, Width = 2.0f, Height = 2.2f, Drawbar = 1.5f, Axles = 2, Mass = 1400f },
+            Preset.Modelled(new() { Name = "L", Length = 4.6f, Width = 2.0f, Height = 2.2f, Drawbar = 1.5f, Axles = 2, Mass = 1400f }, "L"),
         };
 
         private static readonly int[] Textures =
@@ -159,6 +169,8 @@ namespace TestTrailer
         private static readonly int[] Colours = { Shader.PropertyToID("_BaseColor"), Shader.PropertyToID("_Color") };
         private static readonly string[] ColourNames = { "_BaseColor", "_Color" };
         private static readonly Color Grey = new(0.75f, 0.75f, 0.75f, 1f);
+        // The coupling head: the drawbar's tube 0.12 m wide, as high as the bar, after a 0.03 m taper
+        public const float HeadHalfX = 0.06f, HeadHalfY = 0.05f, HeadTaper = 0.03f;
 
         // The body, the drawbar from the body's front to the coupling head (its tip on the origin) and the axle beams
         // The body (its lower front and rear edges chamfered on M and L), the level drawbar from the body's front to the
@@ -188,8 +200,10 @@ namespace TestTrailer
                 mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
             var points = new Vector3[model.Positions.Length];
             var normals = new Vector3[model.Positions.Length];
+            var uvs = new Vector2[model.Positions.Length];
             for (int i = 0; i < points.Length; i++)
             {
+                uvs[i] = new Vector2(model.Uvs[i].X, model.Uvs[i].Y);
                 var p = model.Positions[i];
                 var n = model.Normals[i];
                 points[i] = new Vector3(p.X, p.Y, p.Z);
@@ -197,6 +211,7 @@ namespace TestTrailer
             }
             mesh.vertices = points;
             mesh.normals = normals;
+            mesh.uv = uvs;
             mesh.subMeshCount = model.Parts.Count;
             for (int i = 0; i < model.Parts.Count; i++)
                 mesh.SetTriangles(model.Parts[i].indices, i);
@@ -221,7 +236,9 @@ namespace TestTrailer
             return mesh;
         }
 
-        // A copy of the trailer's material in one of the model's colours (sRGB, as the author painted it)
+        // A copy of the trailer's material in one of the model's colours (sRGB, as the author painted it): its colour, and
+        // (spec 16) its main and livery textures a tiny texture of that colour, so a painted area (the mask's B) wears the
+        // part's colour whether the shader takes it from the colour or from those textures
         public static Material Tinted(Material source, float r, float g, float b, string name)
         {
             var material = new Material(source) { name = "TestTrailer " + name };
@@ -229,7 +246,51 @@ namespace TestTrailer
             for (int i = 0; i < Colours.Length; i++)
                 if (material.HasProperty(Colours[i]))
                     material.SetColor(Colours[i], colour);
+            Paint(material, colour);
+            // spec 20: on painted areas the car shader multiplies the main texture by _Color, so the colour came twice
+            // (sand turned olive): the car shader's paint keeps its colour in the textures and a white _Color; glass sets
+            // its colour back (SetGlassColour)
+            if (material.HasProperty(MainTexture))
+                SetColour(material, Color.white);
             return material;
+        }
+
+        public static void SetColour(Material material, Color colour)
+        {
+            for (int i = 0; i < Colours.Length; i++)
+                if (material.HasProperty(Colours[i]))
+                    material.SetColor(Colours[i], colour);
+        }
+
+        private static readonly int MainTexture = Shader.PropertyToID("_Main_Texture"), LiveryTexture = Shader.PropertyToID("_Livery_Texture");
+        private static readonly Dictionary<int, Texture2D> ColourTextures = new();
+
+        // The main and livery textures of a material a plain texture of one colour (cached per colour)
+        public static void Paint(Material material, Color colour)
+        {
+            if (material == null)
+                return;
+            var texture = ColourTexture(colour);
+            if (material.HasProperty(MainTexture))
+                material.SetTexture(MainTexture, texture);
+            if (material.HasProperty(LiveryTexture))
+                material.SetTexture(LiveryTexture, texture);
+        }
+
+        public static Texture2D ColourTexture(Color colour)
+        {
+            int key = ((int)(colour.r * 255f + 0.5f) << 16) | ((int)(colour.g * 255f + 0.5f) << 8) | (int)(colour.b * 255f + 0.5f);
+            if (ColourTextures.TryGetValue(key, out var known) && known != null)
+                return known;
+            // sRGB, as the colour is: RGBA32 without the linear flag
+            var texture = new Texture2D(4, 4, TextureFormat.RGBA32, false, false) { name = $"TestTrailer colour {key:X6}" };
+            for (int y = 0; y < 4; y++)
+                for (int x = 0; x < 4; x++)
+                    texture.SetPixel(x, y, colour);
+            texture.Apply(false, false);
+            texture.hideFlags = HideFlags.DontUnloadUnusedAsset;
+            ColourTextures[key] = texture;
+            return texture;
         }
 
         // The collider's mesh: the chamfered body exactly (a convex prism), for a convex MeshCollider (spec 10)
@@ -254,20 +315,20 @@ namespace TestTrailer
                 shape.Box(new N3(side * l.RailX, railY, (l.RailFront + l.RailBack) / 2f), new N3(0.04f, Layout.Frame / 2f, (l.RailFront - l.RailBack) / 2f));
             foreach (float z in new[] { l.RailFront - 0.04f, l.RailBack + 0.04f })
                 shape.Box(new N3(0f, railY, z), new N3(l.RailX, Layout.Frame / 2f - 0.01f, 0.04f));
-            // The Z drawbar: level at the drawbar's line from the frame's front, a 45° step to the coupling's height,
-            // level again for the last 0.2 m into the coupling head
+            // The Z drawbar as one piece (spec 15): a square tube swept from the frame's front cross member along its line,
+            // a 45° step to the coupling's height, level again into the coupling head – mitred at each bend (the rings
+            // shared, nothing overlapping) – and the head itself the same tube a little wider for its last 0.17 m, after a
+            // short taper
+            var rail = new N3(0f, l.LineY, l.RailFront - 0.04f);
             var low = new N3(0f, l.LineY, l.StepStart);
             var high = new N3(0f, 0f, -Layout.HeadLength);
-            if (Math.Abs(l.Step) > 0.01f)
-            {
-                // the two rods overlap by the bar's half width at the bend, so it shows no notch
-                var along = N3.Normalize(high - low);
-                shape.Rod(new N3(0f, l.LineY, l.RailFront - 0.04f), low + new N3(0f, 0f, Layout.BarHalf), Layout.BarHalf);
-                shape.Rod(low - along * Layout.BarHalf, high, Layout.BarHalf);
-            }
-            else
-                shape.Rod(new N3(0f, l.LineY, l.RailFront - 0.04f), high, Layout.BarHalf);
-            shape.Box(new N3(0f, 0f, -Layout.HeadLength / 2f), new N3(0.06f, 0.05f, Layout.HeadLength / 2f));
+            var path = new List<(N3 at, float halfX, float halfY)> { (rail, Layout.BarHalf, Layout.BarHalf) };
+            if (Math.Abs(l.Step) > 0.01f && low.Z > rail.Z + 0.05f)
+                path.Add((low, Layout.BarHalf, Layout.BarHalf));
+            path.Add((high, Layout.BarHalf, Layout.BarHalf));
+            path.Add((high + new N3(0f, 0f, HeadTaper), HeadHalfX, HeadHalfY));
+            path.Add((new N3(0f, 0f, 0f), HeadHalfX, HeadHalfY));
+            shape.Sweep(path);
             // The spring hangers: under the rails at each spring's ends, from the rails down to the springs' top at rest
             foreach (float z in l.Axles)
                 foreach (float side in new[] { -1f, 1f })
@@ -421,17 +482,137 @@ namespace TestTrailer
                     set.Add(ColourNames[i] + " grey");
                     painted = true;
                 }
+            // spec 16: the main and livery textures the box's grey, as the tinted parts wear their own colour; spec 20: the
+            // colour white on the car shader's paint, so the grey is not applied twice
+            Paint(material, Grey);
+            set.Add("_Main_Texture and _Livery_Texture grey");
+            if (material.HasProperty(MainTexture))
+            {
+                SetColour(material, Color.white);
+                set.Add("_Color white (paint: the colour in the textures)");
+            }
             if (material.HasProperty(Mask))
             {
-                // The car shader's mask: G glass, B paint – neither on the box
-                material.SetTexture(Mask, Texture2D.blackTexture);
-                set.Add("_Mask_Texture black");
+                // spec 16: the car shader's mask is R lights, G glass, B paint (the Protector's masks texture); black made the
+                // whole trailer «no paint», so the car's dirt and damage never showed on it. Painted now (B = 1)
+                material.SetTexture(Mask, MaskTexture(MaskKind.Paint));
+                set.Add("_Mask_Texture paint (B)");
             }
             return painted;
         }
 
+        // The car's units (spec 19): the game's car bodies are meshes in 0.01-units (the Protector's body spans about 0.02 in
+        // height) drawn ×100 by their node, their object space's origin the car root, about 0.12 m over the ground. The car
+        // shader's dirt grows by object-space height in those units, so a trailer mesh wearing the car material is drawn
+        // the same way: its vertices ×0.01 from an origin like the car's, its renderer at that origin scaled 100
+        public const float CarUnit = 0.01f, CarScale = 100f, CarOriginOverGround = 0.12f;
+
+        public static Mesh InCarUnits(Mesh mesh, N3 origin)
+        {
+            var vertices = mesh.vertices;
+            var moved = new Vector3[vertices.Length];
+            for (int i = 0; i < moved.Length; i++)
+            {
+                var v = vertices[i];
+                moved[i] = new Vector3((v.x - origin.X) * CarUnit, (v.y - origin.Y) * CarUnit, (v.z - origin.Z) * CarUnit);
+            }
+            mesh.vertices = moved;
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
+        // Whether a material copy still holds the car's damage textures (the scratches: R scratches, G cracks, B dents, and
+        // their normal map), by name, for the log
+        public static string DamageTextures(Material material)
+        {
+            string One(string name)
+            {
+                try
+                {
+                    if (!material.HasProperty(name))
+                        return $"{name} none (no such property)";
+                    var texture = material.GetTexture(name);
+                    return texture != null ? $"{name} '{texture.name}'" : $"{name} empty";
+                }
+                catch (Exception e)
+                {
+                    return $"{name} unread ({e.Message})";
+                }
+            }
+            return material == null ? "no material" : $"{One("_Damage_Texture")}, {One("_Damage_Normal")}";
+        }
+
+        // The car shader's mask (R lights, G glass, B paint) as a tiny plain texture of one kind each
+        public enum MaskKind
+        {
+            Paint,
+            Glass,
+            Lights,
+        }
+
+        private static readonly Dictionary<MaskKind, Texture2D> MaskTextures = new();
+
+        public static Texture2D MaskTexture(MaskKind kind)
+        {
+            if (MaskTextures.TryGetValue(kind, out var known) && known != null)
+                return known;
+            var colour = kind switch
+            {
+                MaskKind.Glass => new Color(0f, 1f, 0f, 1f),
+                MaskKind.Lights => new Color(1f, 0f, 0f, 1f),
+                _ => new Color(0f, 0f, 1f, 1f),
+            };
+            var texture = new Texture2D(4, 4, TextureFormat.RGBA32, false) { name = "TestTrailer mask " + kind };
+            for (int y = 0; y < 4; y++)
+                for (int x = 0; x < 4; x++)
+                    texture.SetPixel(x, y, colour);
+            texture.Apply(false, false);
+            texture.wrapMode = TextureWrapMode.Repeat;
+            texture.hideFlags = HideFlags.DontUnloadUnusedAsset;
+            MaskTextures[kind] = texture;
+            return texture;
+        }
+
+        // A model part's mask: glass for the author's window colours (by name, or a very dark colour), paint otherwise
+        public static MaskKind PartMask(string name, float r, float g, float b)
+        {
+            string lower = (name ?? "").ToLowerInvariant();
+            bool dark = Math.Max(r, Math.Max(g, b)) < 0.05f && !lower.Contains("charcoal") && !lower.Contains("black") && !lower.Contains("tyre") && !lower.Contains("tire");
+            if (lower.Contains("glass") || lower.Contains("window") || lower == "material.013" || dark)
+                return MaskKind.Glass;
+            return MaskKind.Paint;
+        }
+
+        // A model's baked ambient-occlusion map (OTHM v5) as a texture, once per model: the car shader's _AO_Texture, where
+        // its dirt gathers (spec 18)
+        private static readonly int AoTextureId = Shader.PropertyToID("_AO_Texture");
+        private static readonly Dictionary<string, Texture2D> AoTextures = new();
+
+        public static string SetAo(Material material, TrailerModel model)
+        {
+            if (material == null || model?.AoPng == null || model.AoPng.Length == 0 || !material.HasProperty(AoTextureId))
+                return "white (no map)";
+            if (!AoTextures.TryGetValue(model.Name, out var texture) || texture == null)
+            {
+                texture = new Texture2D(2, 2, TextureFormat.RGBA32, true, true) { name = "TestTrailer AO " + model.Name };
+                if (!ImageConversion.LoadImage(texture, new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<byte>(model.AoPng), false))
+                    return "white (the map did not load)";
+                texture.wrapMode = TextureWrapMode.Clamp;
+                texture.hideFlags = HideFlags.DontUnloadUnusedAsset;
+                AoTextures[model.Name] = texture;
+            }
+            material.SetTexture(AoTextureId, texture);
+            return $"the model's baked map ({texture.width}×{texture.height})";
+        }
+
+        public static void SetMask(Material material, MaskKind kind)
+        {
+            if (material != null && material.HasProperty(Mask))
+                material.SetTexture(Mask, MaskTexture(kind));
+        }
+
         // The car's largest drawn mesh under Parts: its body
-        private static MeshRenderer BodyRenderer(Transform root)
+        internal static MeshRenderer BodyRenderer(Transform root)
         {
             var parts = root.Find("Parts");
             if (parts == null)
@@ -558,6 +739,50 @@ namespace TestTrailer
             }
         }
 
+        // A rectangular tube swept along a path in the trailer's (y, z) plane (x across): each point a ring of four corners,
+        // its half sizes across (x) and square to the path (in the plane); at a bend the ring lies on the bisecting plane,
+        // its corners pushed out by 1/cos of half the bend (a mitre), so neighbouring sections share it and nothing
+        // overlaps; both ends capped
+        public void Sweep(List<(N3 at, float halfX, float halfY)> path)
+        {
+            int n = path.Count;
+            if (n < 2)
+                return;
+            var across = new N3(1f, 0f, 0f);
+            var rings = new List<N3[]>();
+            for (int i = 0; i < n; i++)
+            {
+                // the section's own directions in, out and the mitre's normal (square to the path, in the plane)
+                var d0 = i > 0 ? N3.Normalize(path[i].at - path[i - 1].at) : N3.Normalize(path[1].at - path[0].at);
+                var d1 = i < n - 1 ? N3.Normalize(path[i + 1].at - path[i].at) : d0;
+                var n0 = N3.Normalize(N3.Cross(d0, across));
+                var n1 = N3.Normalize(N3.Cross(d1, across));
+                var m = n0 + n1;
+                m = m.LengthSquared() > 1e-6f ? N3.Normalize(m) : n0;
+                float stretch = 1f / Math.Max(0.3f, N3.Dot(m, n0));
+                var (at, hx, hy) = path[i];
+                var up = m * (hy * stretch);
+                var side = across * hx;
+                rings.Add(new[] { at + side + up, at - side + up, at - side - up, at + side - up });
+            }
+            for (int i = 0; i < n - 1; i++)
+            {
+                var a = rings[i];
+                var b = rings[i + 1];
+                var middle = (path[i].at + path[i + 1].at) / 2f;
+                for (int k = 0; k < 4; k++)
+                {
+                    int k1 = (k + 1) % 4;
+                    var face = (a[k] + a[k1] + b[k] + b[k1]) / 4f;
+                    Quad(a[k], a[k1], b[k], b[k1], face - middle);
+                }
+            }
+            Cap(rings[0], path[0].at - path[1].at);
+            Cap(rings[n - 1], path[n - 1].at - path[n - 2].at);
+        }
+
+        private void Cap(N3[] ring, N3 outward) => Quad(ring[0], ring[1], ring[3], ring[2], outward);
+
         // A square bar from a to b
         public void Rod(N3 a, N3 b, float half)
         {
@@ -572,6 +797,32 @@ namespace TestTrailer
             x = N3.Normalize(x);
             var y = N3.Normalize(N3.Cross(z, x));
             Box((a + b) * 0.5f, x, y, z, new N3(half, half, length / 2f));
+        }
+
+        // A tyre ring round the x axis: from the inner radius out to the outer, its outer edges chamfered, the profile
+        // swept round in `sides` steps (the inner face left open: a hub fills it)
+        public void Tyre(float inner, float outer, float halfWidth, float chamfer, int sides)
+        {
+            var profile = new (float r, float x)[]
+            {
+                (inner, -halfWidth), (outer - chamfer, -halfWidth), (outer, -halfWidth + chamfer),
+                (outer, halfWidth - chamfer), (outer - chamfer, halfWidth), (inner, halfWidth),
+            };
+            float middle = (inner + outer) / 2f;
+            for (int i = 0; i < sides; i++)
+            {
+                double t0 = 2.0 * Math.PI * i / sides, t1 = 2.0 * Math.PI * (i + 1) / sides, tm = (t0 + t1) / 2.0;
+                N3 At((float r, float x) p, double t) => new(p.x, p.r * (float)Math.Cos(t), p.r * (float)Math.Sin(t));
+                var centre = new N3(0f, middle * (float)Math.Cos(tm), middle * (float)Math.Sin(tm));
+                for (int j = 0; j < profile.Length - 1; j++)
+                {
+                    var a = At(profile[j], t0);
+                    var b = At(profile[j + 1], t0);
+                    var c = At(profile[j], t1);
+                    var d = At(profile[j + 1], t1);
+                    Quad(a, b, c, d, (a + b + c + d) / 4f - centre);
+                }
+            }
         }
 
         // A wheel: a cylinder across the car (its axis along x) with closed sides
