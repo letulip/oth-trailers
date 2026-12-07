@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Il2Cpp;
 using MelonLoader;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -76,8 +77,10 @@ namespace TestTrailer
         {
             // A new world or the main menu, looked at first of all, before any check can take a trailer's destroyed
             // objects for a failure
+            PortalWatch();
             if (WatchScene())
                 return;
+            AreaLater();
             Coop.Tick();
             var mine = Mine;
             if (mine.Owner != Cars.Local && Cars.Local >= 0)
@@ -152,6 +155,52 @@ namespace TestTrailer
             MapMark.Tick(marks, Cars.Mine());
         }
 
+        // A portal (spec 22): the game's PortalNetworkManager.IsPortalTransitionPending, polled each frame – no hook on the
+        // network path; as it turns on, every hitched trailer this game runs travels (its own and, on the host, the guests')
+        private static bool _portalPending;
+
+        private static void PortalWatch()
+        {
+            if (Coop.Seat == Seat.Guest)
+                return;
+            bool pending;
+            try
+            {
+                pending = PortalNetworkManager.IsPortalTransitionPending;
+            }
+            catch (Exception)
+            {
+                return;
+            }
+            if (pending == _portalPending)
+                return;
+            if (!pending)
+            {
+                _portalPending = false;
+                return;
+            }
+            _portalPendingSeen = true;
+            string to = "a portal";
+            try
+            {
+                uint id = PortalNetworkManager.pendingPortalId;
+                var manager = PortalNetworkManager.Instance;
+                var portal = manager != null ? manager.GetPortalPOI(id) : null;
+                to = portal != null ? $"the portal '{portal.name}' (id {id})" : $"the portal id {id}";
+            }
+            catch (Exception)
+            {
+                // the portal unread
+            }
+            Guarded(Mine, "a portal", k => k.PortalTravel(to));
+            foreach (var keeper in Others())
+                Guarded(keeper, "a portal", k => k.PortalTravel(to));
+            // noted once every trailer was handled
+            _portalPending = true;
+        }
+
+        private static bool _portalPendingSeen;
+
         private static bool WatchScene()
         {
             int handle;
@@ -176,9 +225,28 @@ namespace TestTrailer
         public static void SceneChanged(string why)
         {
             Leave(why);
+            try
+            {
+                WinchRear.SceneChanged("leaving the world: " + why);
+            }
+            catch (Exception e)
+            {
+                Once.Warn("winch scene", $"winch: the rear points not put back on leaving the world (said once): {e.Message}");
+            }
             MapMark.Hide();
             _worldRead = false;
             Profile = null;
+            // the area read again in the next world, never latched to this one's
+            if (_areaKnown)
+                _previousArea = Map;
+            _areaKnown = false;
+            _areaWaitTold = false;
+            _legacyArea = false;
+            _carSince = -1.0;
+            _worldSince = -1.0;
+            _nextAreaLook = 0.0;
+            _portalWorld = _portalPendingSeen;
+            _portalPendingSeen = false;
             Map = "?";
         }
 
@@ -188,7 +256,14 @@ namespace TestTrailer
             Mine.SceneChanged(why);
             foreach (var keeper in Others())
                 Guarded(keeper, "leaving the world", k => k.SceneChanged(why));
+            // the guests whose hitched trailers travel through a portal stay, to put them behind their new cars
+            var travelling = new List<KeyValuePair<int, Keeper>>();
+            foreach (var entry in Guests)
+                if (entry.Value.PortalPending)
+                    travelling.Add(entry);
             Guests.Clear();
+            foreach (var entry in travelling)
+                Guests[entry.Key] = entry.Value;
             Departed.Clear();
             Ghosts.Clear(why);
         }
@@ -211,23 +286,105 @@ namespace TestTrailer
 
         public static void Quit()
         {
+            try
+            {
+                WinchRear.BackAll("leaving the game");
+            }
+            catch (Exception)
+            {
+                // the game is closing
+            }
             Mine.Quit();
             foreach (var keeper in Others())
                 Guarded(keeper, "leaving the game", k => k.Quit());
         }
 
         // The profile and the map, once a world (the first keeper to load asks)
+        // The profile, once a world
         public static void ReadWorld(bool byKey)
         {
             if (_worldRead)
                 return;
             _worldRead = true;
             Profile = World.Profile();
-            Map = World.Map(out string how);
-            MelonLogger.Msg($"Test Trailer: world: profile {(Profile != null ? $"'{Profile}'" : "unread")}, map '{Map}' ({how}){(byKey ? ", looked at by the key" : "")}");
             if (Profile == null)
                 MelonLogger.Warning("Test Trailer: kept: the profile's name could not be read (OverlandSaver.CurrentProfileSave: Profile.Name, LegacyName, Header.Name): " +
                                     "no trailer is kept or loaded in this world, so none goes under another profile's name");
+        }
+
+        // The area (spec 22): the game's own area name may lag after a portal (it is set by an event), so a name is latched
+        // only when it is no placeholder and – after a scene change – differs from the previous world's; it is read again at
+        // most once a second, from 2 s after the world began and with this player's car there. The same name as before is
+        // taken after 15 s only when no portal happened (a reload into the same area); after a portal it keeps waiting.
+        // Until then every keep waits (Keeper) and nothing is loaded.
+        private static bool _areaKnown, _portalWorld, _areaWaitTold, _legacyArea;
+        private static string _previousArea;
+        private static double _worldSince = -1.0, _nextAreaLook, _carSince = -1.0;
+
+        // In a world kept under the old shared name: a real name arriving later takes over, and this world's parked
+        // trailers move to it (each once, if the ground confirms its place)
+        private static void AreaLater()
+        {
+            if (!_legacyArea)
+                return;
+            double now = Time.unscaledTimeAsDouble;
+            if (now < _nextAreaLook)
+                return;
+            _nextAreaLook = now + 1.0;
+            string area = World.Map(out string how);
+            if (!AreaNames.TakesOver(area, _previousArea, _portalWorld))
+                return;
+            _legacyArea = false;
+            Map = area;
+            MelonLogger.Msg($"Test Trailer: world: the area's name arrived: '{area}' – later keeps under it, this world's parked trailers moved from '{World.LoaderScene}' ({how})");
+            Guarded(Mine, "the area's name", k => k.AreaRenamed());
+            foreach (var keeper in Others())
+                Guarded(keeper, "the area's name", k => k.AreaRenamed());
+        }
+
+        public static bool AreaKnown()
+        {
+            if (_areaKnown)
+                return true;
+            double now = Time.unscaledTimeAsDouble;
+            if (_worldSince < 0.0)
+                _worldSince = now;
+            if (now < _nextAreaLook || now - _worldSince < 2.0 || Cars.Mine() == null)
+                return false;
+            if (_carSince < 0.0)
+                _carSince = now;
+            _nextAreaLook = now + 1.0;
+            string area = World.Map(out string how);
+            bool placeholder = World.Placeholder(area);
+            bool same = _previousArea != null && area == _previousArea;
+            double waited = now - _worldSince;
+            var verdict = AreaNames.Decide(area, _previousArea, waited, now - _carSince, _portalWorld);
+            if (verdict == AreaNames.Verdict.Known)
+            {
+                _areaKnown = true;
+                Map = area;
+                ReadWorld(false);
+                MelonLogger.Msg($"Test Trailer: world: profile {(Profile != null ? $"'{Profile}'" : "unread")}, area '{Map}' (the previous world's '{_previousArea ?? "none"}'" +
+                                $"{(same ? ", the same after 15 s with no portal: a reload into it" : "")}; {how})");
+                return true;
+            }
+            // no real name 15 s after this player's car came: the old shared key, as 0.0.18 kept (a name arriving later takes over)
+            if (verdict == AreaNames.Verdict.Legacy)
+            {
+                _areaKnown = true;
+                _legacyArea = true;
+                Map = World.LoaderScene;
+                ReadWorld(false);
+                MelonLogger.Msg($"Test Trailer: world: area unknown: keeping under the old shared name '{World.LoaderScene}' (read '{area}', the previous world's '{_previousArea ?? "none"}'; {how})");
+                return true;
+            }
+            if (!_areaWaitTold && (placeholder || waited >= 15.0))
+            {
+                _areaWaitTold = true;
+                MelonLogger.Msg($"Test Trailer: world: the area not known yet – read '{area}', the previous world's '{_previousArea ?? "none"}'" +
+                                $"{(placeholder ? " (a placeholder)" : _portalWorld ? " (the same after a portal: waiting for the new name)" : "")}; nothing kept or loaded until it is ({how})");
+            }
+            return false;
         }
 
         // --- the host's side of co-op (Coop) --------------------------------------------------------------------------

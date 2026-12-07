@@ -16,29 +16,34 @@ namespace TestTrailer
         // The spring's natural frequency (1.2 Hz, spec 10; the Mammoth's own is 1.1) with its rate scaled to the wheel's
         // load: the static compression is g / ω², about 17 cm, whatever the size. A travel too short for that sag gets
         // the spring that sags half of it.
-        public const float Omega = 7.54f, Padding = 0.15f;
-        private const float DampingK = 1.5f, RollingResistance = 0.015f, MinNormalUp = 0.45f;
+        public const float Omega = Gains.SpringOmegaMin, Padding = 0.15f;
+        private const float DampingK = Gains.DampingK, RollingResistance = 0.015f, MinNormalUp = 0.45f;
         // The stick point's spring (spec 15): 3 Hz at most and ζ 1 at most, on the effective mass the body offers at the
         // contact (SetStick: not the wheel's load – the body rolls and yaws, so a contact moves far more easily), and
         // within what the explicit 50 Hz step keeps steady: ω·dt ≤ 0.5 and the damper's c·dt/m ≤ 0.5. 0.0.11's 3 Hz
         // critically damped on the load jittered standing (c·dt/m about 1.5–2 on the real mass)
-        public const float StickOmega = 2f * (float)Math.PI * 3f, StickZeta = 1f, StickOmegaDt = 0.5f, StickDampDt = 0.5f;
+        public const float StickOmega = Gains.StickOmega, StickZeta = Gains.StickZeta, StickOmegaDt = Gains.StickOmegaDt, StickDampDt = Gains.StickDampDt;
         private const float Rebase = 1f;
         private const float SurfaceEvery = 0.25f;
         // The bump stop: a linear ramp from 0.04 to 0.10 m above the static height, its stiffness set from the wheel's
         // effective mass so ω·dt stays under 1 in the 50 Hz step, a compression-only damper at ζ 0.7, the compression
         // predicted one step ahead (a fast wheel does not skip the ramp), its impulse in a step limited to what stops the
         // wheel's mass plus its weight; spring, damper and bump together never past 8 × the wheel's weight
-        public const float BumpRise = 0.10f, BumpFrom = 0.04f, StartRoom = 0.03f, BumpOmegaDt = 0.9f, BumpZeta = 0.7f, MaxTimes = 8f;
+        public const float BumpRise = 0.10f, StartRoom = 0.03f, BumpOmegaDt = Gains.BumpOmegaDt, BumpZeta = Gains.BumpZeta, MaxTimes = 8f;
 
         public readonly string Name;
         public readonly N3 Mount;               // the hub at full compression, in the trailer's space
         public readonly float Radius, Width, Travel, Load, StaticCompression, SpringOmega;
+        // Where the bump stop's ramp starts over static (spec 25: later on a light wheel)
+        public readonly float BumpFrom;
+        // Spec 33: the anti-roll link's rate on this wheel (0 on a heavy one) and its push this step
+        public readonly float AntiRollRate;
+        public float AntiRollForce;
         private readonly float _shoulder, _shoulderRadius, _spring, _maxForce, _weight;
         // spec 20: the shock's two ways – rebound (extending) twice compression, as real ones, both within c·dt/m ≤ 0.5 on
         // the wheel's effective vertical mass (SetBump)
         private float _damper, _rebound;
-        public const float ReboundTimes = 2f, DampDt = 0.5f, BumpRebound = 0.3f, BumpReboundSpeed = 0.1f;
+        public const float ReboundTimes = Gains.ReboundTimes, DampDt = Gains.DampDt, BumpRebound = 0.3f, BumpReboundSpeed = 0.1f;
         private float _stick, _stickDamper, _stickAlong, _stickAlongDamper;
         // braked (parked): the same on the mass shared with the other wheels and the jockey wheel
         private float _parkStick, _parkStickDamper, _parkAlong, _parkAlongDamper;
@@ -70,9 +75,11 @@ namespace TestTrailer
             Name = name;
             Radius = radius;
             Width = width;
-            Travel = travel;
             Load = load;
-            SpringOmega = Math.Max(Omega, (float)Math.Sqrt(gravity / (travel * 0.5f)));
+            SpringOmega = Gains.SpringOmega(load);
+            Travel = Gains.Travel(travel, gravity, load);
+            BumpFrom = Gains.BumpFrom(load);
+            AntiRollRate = Gains.AntiRoll(load);
             StaticCompression = gravity / (SpringOmega * SpringOmega);
             Mount = hubAtRest + new N3(0f, Travel - StaticCompression, 0f);
             Extension = Travel - StaticCompression;
@@ -90,12 +97,7 @@ namespace TestTrailer
 
         // The stick spring and damper on a mass, kept steady in the explicit step: ω = min(3 Hz, 0.5 / dt), ζ = min(1,
         // 0.5 / (2 ω dt)), so k·dt²/m ≤ 0.25 and c·dt/m ≤ 0.5
-        public static (float k, float c, float omega, float zeta) StickGains(float mass, float dt)
-        {
-            float omega = Math.Min(StickOmega, StickOmegaDt / Math.Max(1e-3f, dt));
-            float zeta = Math.Min(StickZeta, StickDampDt / (2f * omega * Math.Max(1e-3f, dt)));
-            return (mass * omega * omega, 2f * zeta * omega * mass, omega, zeta);
-        }
+        public static (float k, float c, float omega, float zeta) StickGains(float mass, float dt) => Gains.Stick(mass, dt);
 
         public void SetStick(float lateralMass, float alongMass, float dt)
         {
@@ -123,14 +125,9 @@ namespace TestTrailer
         public void SetBump(float effectiveMass, float dt)
         {
             EffectiveMass = effectiveMass;
-            float k = BumpOmegaDt * BumpOmegaDt * effectiveMass / (dt * dt) - _spring;
-            BumpStiffness = Math.Max(k, _spring);
-            BumpDamper = 2f * BumpZeta * (float)Math.Sqrt(BumpStiffness * effectiveMass);
-            BumpOmegaDtActual = (float)Math.Sqrt((BumpStiffness + _spring) / effectiveMass) * dt;
+            (BumpStiffness, BumpDamper, BumpOmegaDtActual) = Gains.Bump(effectiveMass, _spring, dt);
             // the shock within the step's stability on that mass: rebound twice compression, rebound at most c·dt/m 0.5
-            float limit = DampDt * effectiveMass / dt;
-            _rebound = Math.Min(ReboundTimes * DampingK * Load * SpringOmega, limit);
-            _damper = Math.Min(DampingK * Load * SpringOmega, _rebound / ReboundTimes);
+            (_damper, _rebound) = Gains.Shock(Load, SpringOmega, effectiveMass, dt);
         }
 
         public string Shock(float dt) => $"compression {_damper:0} N·s/m, rebound {_rebound:0} N·s/m (c·dt/m {_damper * dt / Math.Max(1f, EffectiveMass):0.00} / {_rebound * dt / Math.Max(1f, EffectiveMass):0.00} on {EffectiveMass:0} kg)";
@@ -231,7 +228,8 @@ namespace TestTrailer
             // closing: the hub moving into the ground along its normal (the suspension compressing)
             float closing = -N3.Dot(velocity, normal);
             float bump = BumpStop(Compression, closing, dt);
-            float normalForce = Math.Clamp(_spring * Compression + (closing >= 0f ? _damper : _rebound) * closing + bump, 0f, _maxForce);
+            // spec 33: the anti-roll link's push (Rig.AntiRoll, from the axle's two compressions a step ago)
+            float normalForce = Math.Clamp(_spring * Compression + (closing >= 0f ? _damper : _rebound) * closing + bump + AntiRollForce, 0f, _maxForce);
             var tangent = forward - normal * N3.Dot(forward, normal);
             if (tangent.LengthSquared() < 1e-6f)
                 return;

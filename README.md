@@ -6,8 +6,10 @@ before real trailers are built. Not a mod for players yet and not on Nexus.
 
 The spec, the game's facts it rests on and the stages, each played before the next: [`docs/test-trailer.md`](docs/test-trailer.md).
 What comes next, in order: [`docs/specs/`](docs/specs/README.md).
+How a version is checked – the gate (`tools/check.py`), the unit tests without the game (`tests/TestTrailer.Tests`), the
+playtest route and the log check (`tools/log_check.py`): [`docs/test-plan.md`](docs/test-plan.md).
 
-## What it does (0.0.18)
+## What it does (0.0.38)
 
 - **T** puts a trailer behind the car you drive, alone or in co-op, only with the car
   standing, upright and with room behind it. **T** again with the car standing unhitches it and parks it where it
@@ -21,7 +23,8 @@ What comes next, in order: [`docs/specs/`](docs/specs/README.md).
   kept and the oldest one at least 7 days older than the newest. The mod never reads or writes the
   game's save; the log's «backups:» line says what was copied where.
 - **Tail lamps:** tail, brake and reverse lamps follow the towing car's own (its `LightsController`'s rear, braking and
-  reverse lights, read every frame): glowing lenses (M wears the author's red lenses, S and L small lamp boxes on the
+  reverse lights, read every frame; when a light reads nothing, the car shader's value, then the controller's flags, then
+  the car's gear for reverse, each level held 0.3 s against flicker): glowing lenses (M wears the author's red lenses, S and L small lamp boxes on the
   frame's rear ends, every size white reverse boxes beside them) and a small red light and a white spot each side.
   Parked, they are off.
 - **Parked:** a body of its own with no car – on a jockey wheel under the coupling (held at the height it had on the
@@ -29,6 +32,10 @@ What comes next, in order: [`docs/specs/`](docs/specs/README.md).
   it. When the game moves the car (a recover, a reset, a portal), the car goes, or the towing goes wrong (overload,
   jackknife, turned over), a hitched trailer is parked where it stands instead of removed – put back on its wheels first
   if it lies on its side. Where no ground answers under its wheels (not loaded yet), it is held still until it does.
+- **A winch on the towing car pulls the trailer:** while hitched, with the car's own winch not in use and another car's
+  winch in reach, the car's `Winch/WinchAttachPoints/Rear` stands at the trailer's rear; that winch hooked to the car's
+  rear pulls the trailer there (the game's own rope force, on the host or alone), and the car follows through the
+  drawbar. The point is put back on the car at every end of hitching; the car's own winch always starts at its own rear.
 - **On the map:** a parked trailer gets an icon of the game's own kind with the label «Trailer M» – drawn only once the
   map's own world-to-map transform has been checked against the game's pin for your car (otherwise none, and the log
   says why).
@@ -36,7 +43,7 @@ What comes next, in order: [`docs/specs/`](docs/specs/README.md).
   never in the game's save), written whole to a temporary file and moved over, the previous file kept as `.1`…`.5`.
   Loading a world with that profile and map, once your car stands, the trailer is built where it was (moved aside up to
   2 m if something stands there). A hitched trailer is not kept.
-- **Sizes:** the author's three models: S 2.7 m long and 350 kg, M 3.3 m and 800 kg, L 5.1 m and 1400 kg on a tandem axle
+- **Sizes:** the author's three models: S 2.7 m long and 400 kg, M 3.3 m and 800 kg, L 5.1 m and 1400 kg on a tandem axle
   (0.90 m apart); 11 % of the mass on the ball.
 - **The trailer:** a rigid body of its own with a box collider that meets trees, rocks and cars but not the ground.
   One wheel set on every car: 0.40 m radius, 0.35 m travel, drawn as the towing car's own rear wheel scaled to that
@@ -68,6 +75,78 @@ once), `ProbeKey` (F11), `LitShader` (false: the box wears a plain copy of the c
 
 ## History
 
+- **0.0.38** – [`docs/specs/40-map-icon-size.md`](docs/specs/40-map-icon-size.md): the map icon is as big on the screen
+  as the game's icons beside it, measured from their round backgrounds (it was some 2.5 times as big, at the map icon
+  prefab's own size). Not played yet.
+- **0.0.37** – [`docs/specs/39-first-build.md`](docs/specs/39-first-build.md): on the December 2026 beta the first
+  trailer of the run froze the game for 8.5 s and the first-step watchdog, counting from the start of the build, took it
+  off; it counts from the build's end now (1.5 s and 30 frames), and the build's steps are timed in one line for the first
+  build of the run and any of 250 ms or more. Not played yet.
+- **0.0.36** – on the December 2026 beta the see-through patch of 0.0.35 named two members the beta's
+  GlobalCapsuleMask no longer has (playerPos, capsuleRadius) and would have failed from inside the game's Update every
+  frame: the patch is put only where the game has them, its work in a method of its own that fails once. Not played yet.
+- **0.0.35** – [`docs/specs/38-see-through.md`](docs/specs/38-see-through.md): the game's see-through for trees covers a
+  hitched trailer too (its capsule stretched over the trailer's body, at most 8 m wide). Not played yet.
+- **0.0.34** – [`docs/specs/37-perf-line.md`](docs/specs/37-perf-line.md): every 10 s a frame-rate line (fps, 1 % low,
+  frame times, the mod's own cost a frame and a physics step, the trailers here, solo/host/guest); `tools/log_check.py`
+  compares the windows with a trailer against those without. Not played yet.
+- **0.0.33** – [`docs/specs/36-winch-pull-through.md`](docs/specs/36-winch-pull-through.md): a trailer stuck on a tense
+  rope for 2 s gets, over 2 s, the winch's whole pull (up to 32 kN) instead of its mass's share; back to the share once it
+  goes. Not played yet.
+- **0.0.32** – [`docs/specs/35-jump-guard.md`](docs/specs/35-jump-guard.md), from the run of 0.0.31: the winch's
+  rope-end body never collides with a trailer from the moment it is put at a static point; a parked trailer that jumps
+  more than 50 m in a frame is put back where it stood settled, never taken away for it. Not played yet.
+- **0.0.31** – [`docs/specs/34-jockey-stance.md`](docs/specs/34-jockey-stance.md), from the run of 0.0.30: after a rope,
+  a put-back or a push the jockey wheel's leg holds the coupling at the ball's height over the ground (not level to the
+  horizon, which lifted it 0.6 m on a slope); a push counts from 2 m, not in the first 5 s after parking. Not played yet.
+- **0.0.30** – [`docs/specs/33-jockey-level-anti-roll.md`](docs/specs/33-jockey-level-anti-roll.md), from the run of 0.0.29:
+  the jockey wheel's leg 0.3–1.3 m and set level to the horizon after a rope, a put-back or a push (the drawbar no longer
+  lies on the ground); an anti-roll link across the light trailer's axle (S as stiff again in roll, its bounce as soft).
+  Not played yet.
+- **0.0.29** – [`docs/specs/32-stranded-not-removed.md`](docs/specs/32-stranded-not-removed.md), from four logs of
+  1 December: a trailer with no wheel down is let go of or taken away only when it falls (on its belly on a rock it stays);
+  turned over with no free place to stand it stays lying, tried again every 5 s (three in a row, then 60 s), no longer
+  removed. Not played yet.
+- **0.0.28** – [`docs/specs/31-hitch-height-by-pitch.md`](docs/specs/31-hitch-height-by-pitch.md), from the run of 0.0.27: a
+  parked trailer hitches with the car's ball up to its drawbar's 12° in height from the coupling (S 0.60 m, M 0.76, L 0.91;
+  was 0.25 m for all), 0.2 m across as before; the gap closes over 0.5 s per 0.25 m. Not played yet.
+- **0.0.27** – [`docs/specs/30-winch-dummy-apart.md`](docs/specs/30-winch-dummy-apart.md), from the run of 0.0.26: the
+  game's rope-end body no longer collides with the trailer it sits in, nor counts as ground or in the way; the rope's force
+  on the trailer at most the winch's ceiling × the share. Not played yet.
+- **0.0.26** – [`docs/specs/29-winch-rope-follows.md`](docs/specs/29-winch-rope-follows.md), from the run of 0.0.25: the
+  drawn rope's end follows the trailer's point (the game's dummy anchor body moved with it, on every machine); on a rope the
+  stands stay up, the jockey wheel rolls and the handbrake is off. Not played yet.
+- **0.0.25** – [`docs/specs/28-trailer-winch-points.md`](docs/specs/28-trailer-winch-points.md): the trailer's own winch
+  points, as a wreck's – on the drawbar and at the middle of the frame's back; a rope on one pulls the trailer (the host
+  applies the game's pull scaled to the trailer's mass, the anchor follows the trailer, the handbrake off meanwhile); the
+  towing car's rear point stays on its bumper. Not played yet.
+- **0.0.24** – [`docs/specs/27-log-every-5s.md`](docs/specs/27-log-every-5s.md): the telemetry line and a guest's line about
+  its own car every 5 s while driving (was every second), each covering the time since the last; the winch's rear point
+  left alone once the car is destroyed. Not played yet.
+- **0.0.23** – [`docs/specs/25-light-springs.md`](docs/specs/25-light-springs.md), from the playtest of 0.0.22: a light
+  trailer rides softer – the springs 1.0 Hz at 180 kg a wheel and under (1.2 at 300 kg and over, as before), the bump
+  stop's ramp from +0.06 m, the travel grown by the extra sag; S 400 kg (was 350); M and L unchanged.
+  [`docs/specs/26-playtest-0022.md`](docs/specs/26-playtest-0022.md): the telemetry line every 30 s while standing still;
+  a new trailer with the car leaning up to 40° (was 20°) and rolled up to 25° to it (was 20°); the map icon as big as a
+  cabin's icon, which follows the zoom. Not played yet.
+- **0.0.22** – [`docs/specs/24-winch-fixes.md`](docs/specs/24-winch-fixes.md), from the playtest of 0.0.21: the Rear point
+  put back at every end of hitching (one registry, the rig's own Park and Destroy, a sweep every frame); the car's own
+  winch starts at its own rear (the point at the trailer's tail only for another car's winch in reach); a turned-over
+  trailer put back on a free place (the ground under every wheel, nothing in the way), else removed with its line; no
+  Parked.cfg line for a trailer that is not there; no hitching while a trailer is held still. Not played yet.
+- **0.0.21** – [`docs/specs/23-winch.md`](docs/specs/23-winch.md): a winch hooked to a towing car's rear pulls the
+  trailer's rear – the car's Rear winch point moved to the trailer's rear while hitched (put back exactly after), the
+  game's rope force (`VehicleWinchSystem.ApplyAlongRope`) redirected to the trailer's body there; a probe of every winch
+  attach and of the rope's arguments once a second. Not played yet.
+- **0.0.20** – the test kit (`tests/TestTrailer.Tests`, `tools/check.py`, `tools/log_check.py`,
+  [`docs/test-plan.md`](docs/test-plan.md)) and what it found: a keep waiting for the area's name is dropped with its
+  world (never written in the next one); the reverse lamp lights when the car's light reads nothing (shader value, flags,
+  gear; held 0.3 s); a hitched tandem's stick gains scaled as the parked system's (within c·dt/m 0.5); area placeholders
+  matched whole; a second backup in one second gets a suffix. Not played yet.
+- **0.0.19** – [`docs/specs/22-portals.md`](docs/specs/22-portals.md): a hitched trailer travels through a portal with the
+  car (put behind the new car in the new area, as after a fast travel), a parked one stays in its area; Parked.cfg keyed by
+  the game's own area name (it was 'FusionLevelLoader' for every area; old lines adopted into the first area after
+  loading). Not played yet.
 - **0.0.18** – [`docs/specs/21-wheel-tracks.md`](docs/specs/21-wheel-tracks.md): wheel tracks in mud and snow – each trailer
   wheel carries a copy of the car's own wheel trax object (MicroSplat Trax), at its contact while it rolls on the ground;
   a probe of the car's trax object and the TraxManager in the log. Not played yet.
@@ -140,6 +219,8 @@ stay out of git:
 1. Copy `Over the hill/MelonLoader/Il2CppAssemblies` into `ref/Il2CppAssemblies` in this repository.
 2. `dotnet build src/TestTrailer -c Release`
 3. Put `src/TestTrailer/bin/Release/net6.0/TestTrailer.dll` into the game's `Mods` folder (MelonLoader 0.7.3).
+4. Before a playtest: `python3 tools/check.py` (the build, `dotnet test`, versions, dashes, models, embedded files and
+   bincheck against both game builds in `ref/` – [`docs/test-plan.md`](docs/test-plan.md)).
 
 Rules the code keeps, each learned in the game: the Harmony prefix on `VehicleBase.Spawned` skips the world's wrecks
 first; no native hooks and no data of its own on Fusion's network path (a mod's data between players goes through the

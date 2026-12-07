@@ -13,8 +13,9 @@ namespace TestTrailer
     // The towing car's own lamps as this game shows them (spec 13): its LightsController's rear, braking and reverse
     // groups (TurnableLights: Lights, Config, ShaderParameterID), each read every frame as a level – its first light's
     // intensity over the group's configured one (CarLightConfig.Intensity) while that light is on; when it is off or
-    // cannot be read, the car shader's value for the group (its material property block at ShaderParameterID); the log
-    // says which source each group's level comes from whenever it changes
+    // cannot be read, the car shader's value for the group (the LightsController's block at ShaderParameterID, else the
+    // car's PropertyBlockSetter), else the LightsController's on flag, else (reverse) the car's gear – held 0.3 s against
+    // flicker (Pure/LampLevel.cs, 0.0.20); the log says which source each group's level comes from whenever it changes
     internal sealed class CarLamps
     {
         public sealed class Group
@@ -27,6 +28,7 @@ namespace TestTrailer
             public string How = "unread", Source;
             public bool Broken;
             public int SourceTold;
+            public readonly LampLevel Held = new();
             // The group's first lens flare (the small halo the car's lamps wear), or null
             public LensFlareComponentSRP Flare;
 
@@ -52,6 +54,8 @@ namespace TestTrailer
         }
 
         private readonly LightsController _controller;
+        private PropertyBlockSetter _setter;
+        private bool _flagsBroken, _gearBroken;
         public readonly Group Tail = new("rearlights", new Color(1f, 0.05f, 0.03f));
         public readonly Group Brake = new("brakingRearlights", new Color(1f, 0.03f, 0.02f));
         public readonly Group Reverse = new("reverselights", new Color(1f, 0.97f, 0.9f));
@@ -77,6 +81,16 @@ namespace TestTrailer
                 how = $"the car's LightsController unread ({e.Message}): the lamps stay off";
             }
             var lamps = new CarLamps(controller, how);
+            try
+            {
+                lamps._setter = controller != null ? controller.propertyBlockSetter : null;
+                if (lamps._setter == null)
+                    lamps._setter = root.GetComponentInChildren<PropertyBlockSetter>(true);
+            }
+            catch (Exception)
+            {
+                lamps._setter = null;
+            }
             if (controller != null)
             {
                 lamps.Bind(lamps.Tail, () => controller.rearlights);
@@ -151,37 +165,61 @@ namespace TestTrailer
                     group.Block = -1f;
                 }
                 // The first light's intensity over its configured one while that light is on; when it is disabled or
-                // inactive (the game may switch the components off), the shader's value instead of 0
-                float level = -1f;
-                string source;
+                // inactive (the game may switch the components off), the next source that reads (LampLevel.Pick)
                 var lights = group.Lamps.Lights;
                 var first = lights != null && lights.Count > 0 ? lights[0] : null;
                 bool on = first != null && first.enabled && first.gameObject.activeInHierarchy;
                 group.Intensity = on ? first.intensity : 0f;
-                if (on && group.Base > 1e-4f)
+                float light = on && group.Base > 1e-4f ? group.Intensity / group.Base : -1f;
+                float setter = -1f;
+                if (_setter != null && light < 0f && group.Block < 0f)
                 {
-                    level = group.Intensity / group.Base;
-                    source = "its first light's intensity over the configured one";
+                    try
+                    {
+                        setter = _setter.GetMaterialPropertyValue(group.Lamps.ShaderParameterID);
+                    }
+                    catch (Exception)
+                    {
+                        _setter = null;
+                    }
                 }
-                else if (group.Block >= 0f)
+                bool? flag = null, gear = null;
+                if (light < 0f && group.Block < 0f && setter < 0f)
                 {
-                    level = group.Block;
-                    source = first == null ? "the car shader's value (no light in the group)"
-                        : !on ? "the car shader's value (its first light is off)" : "the car shader's value (no configured intensity)";
+                    if (_controller != null && !_flagsBroken)
+                    {
+                        try
+                        {
+                            flag = group == Tail ? _controller.AreHeadlightsOn : group == Brake ? _controller.AreBrakingLightsOn : _controller.AreReverseLightsOn;
+                        }
+                        catch (Exception)
+                        {
+                            _flagsBroken = true;
+                        }
+                    }
+                    if (group == Reverse && flag == null && _controller != null && !_gearBroken)
+                    {
+                        try
+                        {
+                            var status = _controller.networkedVehicleStatus;
+                            gear = status != null ? status.GearboxGear < 0 : null;
+                        }
+                        catch (Exception)
+                        {
+                            _gearBroken = true;
+                        }
+                    }
                 }
-                else
+                var (raw, source) = LampLevel.Pick(light, group.Block, setter, flag, gear);
+                bool changed = group.Held.Step(raw, source, Time.unscaledTimeAsDouble);
+                group.Level = group.Held.Level;
+                if (changed)
                 {
-                    level = 0f;
-                    source = "nothing readable: 0";
-                }
-                group.Level = Math.Clamp(level, 0f, 2f);
-                if (source != group.Source)
-                {
-                    group.Source = source;
-                    if (group.SourceTold < 6)
+                    group.Source = group.Held.Source;
+                    if (group.SourceTold < 20)
                     {
                         group.SourceTold++;
-                        MelonLogger.Msg($"Test Trailer: lamps: '{group.Name}' level from {source} (now {group.Level:0.00})");
+                        MelonLogger.Msg($"Test Trailer: lamps: '{group.Name}' level from {group.Source} (now {group.Level:0.00}){(group.SourceTold == 20 ? "; its further changes not said" : "")}");
                     }
                 }
             }

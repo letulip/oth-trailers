@@ -16,12 +16,14 @@ namespace TestTrailer
     {
         public const float Radius = 0.12f, Width = 0.06f, Sag = 0.02f, HubRadius = 0.075f;
         // Its clamp in the trailer's space: beside the coupling head's rear end
-        public static readonly N3 Mount = new(0.12f, 0f, -0.2f);
+        public static readonly N3 Mount = Gains.JockeyMount;
         private const float Above = 0.3f, Below = 0.6f;
 
         public const float PeakMu = 0.7f, SlideMu = 0.55f;
         private readonly float _load, _k, _c, _max;
         private float _stick, _stickDamper;
+        // 0.0.26: on a rope it rolls – no stick point in the ground's plane
+        public bool Rolling;
         private N3 _anchor;
         private bool _anchored;
         public bool Armed, Grounded, Sliding;
@@ -79,7 +81,19 @@ namespace TestTrailer
             Armed = false;
             if (!Find(rig, position, rotation))
                 return false;
-            Rest = Distance;
+            Rest = JockeyLogic.ArmRest(Distance);
+            Armed = true;
+            return true;
+        }
+
+        // Spec 34: the leg set to its stance (after a rope, a put-back, a push): the coupling at the ball's height over the
+        // ground, the drawbar along it
+        public bool Stance(Rig rig, N3 position, NQ rotation, float ground)
+        {
+            Armed = false;
+            if (!Find(rig, position, rotation))
+                return false;
+            Rest = JockeyLogic.StanceRest(Mount.Y, ground);
             Armed = true;
             return true;
         }
@@ -107,8 +121,13 @@ namespace TestTrailer
         // The stick point in the ground's plane, both ways
         private N3 Grip(Rig rig, float normalForce)
         {
-            if (_stick <= 0f)
+            if (_stick <= 0f || Rolling)
+            {
+                _anchored = false;
+                Sliding = false;
+                Offset = 0f;
                 return N3.Zero;
+            }
             if (!_anchored)
             {
                 _anchor = Contact;

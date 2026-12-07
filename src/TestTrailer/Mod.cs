@@ -7,7 +7,7 @@ using UnityEngine;
 using Il2Cpp;
 using Il2CppVehiclePhysics;
 
-[assembly: MelonInfo(typeof(TestTrailer.Mod), "TestTrailer", "0.0.18", "letulip")]
+[assembly: MelonInfo(typeof(TestTrailer.Mod), "TestTrailer", "0.0.38", "letulip")]
 [assembly: MelonGame]
 
 namespace TestTrailer
@@ -27,6 +27,9 @@ namespace TestTrailer
         {
             // First of all, before any world loads: the game's saves copied (on a thread of their own)
             Backups.Start();
+            // spec 23: a rope on a towing car's rear pulls the trailer (skipped, and said, when the game's method is not there)
+            WinchPatch.Apply(HarmonyInstance);
+            SeeThroughPatch.Apply(HarmonyInstance);
             _prefs = MelonPreferences.CreateCategory("TestTrailer");
             Key = _prefs.CreateEntry("Key", "T",
                 description: "The trailer's key while driving: puts a trailer behind the car, unhitches and parks it, hitches a parked one; with Shift the next size (S, M, L); with Ctrl removes it");
@@ -49,16 +52,31 @@ namespace TestTrailer
 
         public override void OnUpdate()
         {
+            // spec 37: the frame-rate line, and the mod's own time in its Update
+            PerfProbe.Frame();
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            Update();
+            PerfProbe.AddUpdate(System.Diagnostics.Stopwatch.GetTimestamp() - start);
+        }
+
+        private static void Update()
+        {
             Once.Guard("tracking the cars", Cars.Tick);
             Once.Guard("the probe", Probe.Tick);
             Once.Guard("the keys", Keys.Tick);
+            Once.Guard("the winch probe", WinchProbe.Tick);
+            Once.Guard("the winch points", WinchRear.Sweep);
             // its first step: whether the active scene changed (a new world, the main menu), before any check of the trailer
             Once.Guard("the trailer", Trailer.Tick);
         }
 
         public override void OnLateUpdate()
         {
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
             Once.Guard("the trailer's wheels", Trailer.LateTick);
+            Once.Guard("the winch points after drawing", WinchRear.Sweep);
+            Once.Guard("the trailer's winch points", TrailerHooks.Frame);
+            PerfProbe.AddUpdate(System.Diagnostics.Stopwatch.GetTimestamp() - start);
         }
 
         public override void OnApplicationQuit()

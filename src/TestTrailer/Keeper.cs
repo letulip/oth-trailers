@@ -99,7 +99,8 @@ namespace TestTrailer
         private static string _map => Trailer.Map;
 
         private const double StandFor = 2.0, AskAgain = 3.0, SaveEvery = 30.0;
-        public const float HitchAcross = 0.2f, HitchHeight = 0.25f, HitchSpeed = 1f, HitchYaw = 60f;
+        // in height: Rig.HitchHeightLimit (spec 31)
+        public const float HitchAcross = 0.2f, HitchSpeed = 1f, HitchYaw = 60f;
         private int _size;
         private Rig _rig;
         private Record _record;
@@ -119,6 +120,7 @@ namespace TestTrailer
         {
             // a key press takes over from a trailer still waiting to follow the car
             _followSize = -1;
+            _portal = false;
             var car = Car();
             if (car == null)
             {
@@ -261,6 +263,7 @@ namespace TestTrailer
             }
             _removeAsked = -10.0;
             _followSize = -1;
+            _portal = false;
             if (_rig != null)
                 End("removed by Ctrl+T", null);
             else
@@ -297,6 +300,13 @@ namespace TestTrailer
                 Far(car);
                 return;
             }
+            // spec 24: never hitched while held still (its ground not confirmed under every wheel)
+            if (_rig.Held && reach.Distance <= 4f)
+            {
+                MelonLogger.Msg($"Test Trailer: {Tag}not hitched: the trailer is held still ({_rig.HeldWhy}) until the ground under its wheels answers");
+                Notify("The trailer is held still until its wheels find the ground: no hitching yet");
+                return;
+            }
             if (reach.Distance > 4f)
             {
                 Far(car);
@@ -309,10 +319,11 @@ namespace TestTrailer
                 Notify("Stop the car to hitch");
                 return;
             }
-            if (reach.Across > HitchAcross || reach.Height > HitchHeight || Math.Abs(reach.Yaw) > HitchYaw)
+            float heightLimit = _rig.HitchHeightLimit;
+            if (reach.Across > HitchAcross || reach.Height > heightLimit || Math.Abs(reach.Yaw) > HitchYaw)
             {
                 MelonLogger.Msg($"Test Trailer: {Tag}not hitched: '{car.Name}''s hitch {reach.Across:0.00} m across and {reach.Height:0.00} m in height from the coupling " +
-                                $"(within {HitchAcross} / {HitchHeight} m wanted), {reach.Yaw:0}° to the trailer (within {HitchYaw:0}°)");
+                                $"(within {HitchAcross} / {heightLimit:0.00} m wanted: in height the drawbar's {HitchLogic.PitchDegrees:0}° over {Math.Abs(_rig.Layout.AxleZ):0.00} m to the axle), {reach.Yaw:0}° to the trailer (within {HitchYaw:0}°)");
                 if (Math.Abs(reach.Yaw) > HitchYaw)
                     Notify("Turn the car in line with the trailer to hitch");
                 else
@@ -424,6 +435,15 @@ namespace TestTrailer
         {
             if (!_loaded)
                 WaitToLoad();
+            if (_keepQueue.Has && _keepQueue.Due(Trailer.AreaKnown(), out var queued))
+                KeepNow(queued.why + " (written once the area was known)", queued.rig, queued.rotate, queued.measured);
+            // a guest's trailer still waiting a minute after the portal: given up
+            if (_portal && !Local && _portalArrived > 0.0 && Now - _portalArrived > 60.0)
+            {
+                _portal = false;
+                _followSize = -1;
+                MelonLogger.Msg($"Test Trailer: {Tag}portal: {Who}'s trailer given up – their car did not stand in the new area within a minute");
+            }
             if (_followSize >= 0 && _rig == null)
                 FollowTick();
             if (_rig == null)
@@ -520,6 +540,8 @@ namespace TestTrailer
         // The trailer's looks; a failure there ends this trailer only
         public void LateTick()
         {
+            // spec 28: the towing car's rear winch point stays on the car (0.0.21–0.0.24 moved it to the trailer's tail);
+            // the trailer has its own two points (TrailerHooks)
             if (_rig == null)
                 return;
             try
@@ -546,14 +568,19 @@ namespace TestTrailer
         // A failure of our own (the step failing or silent, a parked trailer's own checks, drawing): the trailer ends. A
         // parked one's line stays in Parked.cfg (only Ctrl+T removes it: it is built again on loading this world); a
         // hitched one was never kept
+        // spec 24 (Pure/WinchLogic.cs, KeptLine): a trailer that ends in a whole world takes its Parked.cfg line with it –
+        // never a line for a trailer that is not there (0.0.21 kept one «built again on loading» and said «parked 504 m away»)
         private void EndOnFailure(string why)
         {
             bool parked = _rig.WasParked;
-            End(why, parked ? $"Trailer gone: {why} (still kept)" : $"Trailer removed: {why}");
-            if (parked)
-                MelonLogger.Msg($"Test Trailer: {Tag}kept: its line stays in Parked.cfg as it was last written (Ctrl+T removes it); built again on loading this world");
-            else
-                _record = null;
+            var end = KeptLine.End.Failure;
+            End(why, $"Trailer removed: {why}");
+            if (parked && !KeptLine.Keeps(end))
+            {
+                Put(null, $"the trailer ended here ({why})");
+                MelonLogger.Msg($"Test Trailer: {Tag}kept: its line taken out of Parked.cfg with it – a trailer not in this world keeps no line");
+            }
+            _record = null;
         }
 
         // A new world or the main menu: a parked trailer is kept (its last pose, kept in memory, so this works also when
@@ -581,12 +608,19 @@ namespace TestTrailer
                     rig.Destroy();
                 }
             }
+            // a keep still waiting for the old world's area name never crosses into the new world
+            if (_keepQueue.Drop(out var dropped))
+                MelonLogger.Msg($"Test Trailer: {Tag}kept: the keep waiting for the area's name dropped with its world ({dropped.why}); the file keeps its previous line");
             _record = null;
             _loaded = false;
             _hinted = false;
             _awaitSettle = false;
             _awaitSince = 0.0;
-            _followSize = -1;
+            // a trailer travelling through a portal keeps its follow into the new area (spec 22)
+            if (!_portal)
+                _followSize = -1;
+            else
+                _portalArrived = Now;
             _loadFailTold = false;
             _nextLoadTry = 0.0;
             _standingSince = -1.0;
@@ -636,6 +670,9 @@ namespace TestTrailer
         {
             if (_loaded || Now < _nextLoadTry)
                 return;
+            // nothing loaded until the area is known (spec 22: its name may lag after a portal)
+            if (!Trailer.AreaKnown())
+                return;
             Trailer.ReadWorld(byKey);
             if (_profile == null)
             {
@@ -658,6 +695,24 @@ namespace TestTrailer
                 return;
             }
             var kept = Store.Of(_profile, Name);
+            // a line kept under the loader scene's name (0.0.18 and before, the same in every area): adopted into the first
+            // area this player is in after loading, once, so it never turns up in every area
+            // ... and only when the ground here confirms its place (else it is left for a later area, said once per area)
+            if (kept != null && AreaNames.Adopts(kept.Map, _map))
+            {
+                if (OldLineFits(kept, out string fit))
+                {
+                    string was = kept.Map;
+                    kept.Map = _map;
+                    Store.Put(_profile, Name, kept, $"the line kept under '{was}' adopted into '{_map}'");
+                    MelonLogger.Msg($"Test Trailer: {Tag}kept: the trailer kept under '{was}' (0.0.18 and before: one name for every area) adopted into '{_map}' – {fit}");
+                }
+                else if (_adoptToldIn != _map)
+                {
+                    _adoptToldIn = _map;
+                    MelonLogger.Msg($"Test Trailer: {Tag}kept: the trailer kept under '{kept.Map}' (0.0.18 and before) not adopted into '{_map}': {fit}; left for a later area");
+                }
+            }
             if (kept == null)
             {
                 _loaded = true;
@@ -729,6 +784,50 @@ namespace TestTrailer
             MelonLogger.Msg($"Test Trailer: {Tag}loaded: not yet – {why}; looked at again until it is built");
         }
 
+        private string _adoptToldIn;
+
+        // The area's real name arrived in a world kept under the old shared name: this parked trailer's line moves to it,
+        // once, when the ground confirms its place
+        public void AreaRenamed()
+        {
+            if (_rig == null || _rig.Hitched || _record == null || !World.Placeholder(_record.Map))
+                return;
+            if (OldLineFits(_record, out string fit))
+                Keep($"the area's name arrived: moved from '{_record.Map}' to '{_map}' – {fit}", _rig);
+            else
+                MelonLogger.Msg($"Test Trailer: {Tag}kept: not moved from '{_record.Map}' to '{_map}': {fit}");
+        }
+
+        // An old line's place against the ground here, found from above as the wheels take it: the coupling's ground point
+        // and the two wheels' (about) within 0.3 m
+        private static bool OldLineFits(Record kept, out string how)
+        {
+            var preset = Look.Presets[kept.SizeIndex];
+            var turn = Rig.Q(Quaternion.Euler(kept.Pitch, kept.Yaw, kept.Roll));
+            float axleZ = -(preset.Drawbar + preset.Length * 0.55f), side = preset.Width / 2f + 0.15f;
+            var points = new[]
+            {
+                ("its coupling", kept.Base),
+                ("its left wheel", kept.Base + N3.Transform(new N3(-side, 0f, axleZ), turn)),
+                ("its right wheel", kept.Base + N3.Transform(new N3(side, 0f, axleZ), turn)),
+            };
+            foreach (var (what, at) in points)
+            {
+                if (!Rig.FindGround(at, at.Y, null, out float y))
+                {
+                    how = $"no ground here under {what}";
+                    return false;
+                }
+                if (Math.Abs(y - at.Y) > 0.3f)
+                {
+                    how = $"the ground here {y - at.Y:+0.00;-0.00} m off under {what}";
+                    return false;
+                }
+            }
+            how = "the ground here confirms it within 0.3 m under its coupling and wheels";
+            return true;
+        }
+
         private Record NewRecord(Preset preset) => new()
         {
             Owner = Owner,
@@ -780,8 +879,31 @@ namespace TestTrailer
             MelonLogger.Msg($"Test Trailer: {Tag}kept: not written now – {why}: {stale}; the file keeps what it had, written once it stands settled with its wheels on the ground");
         }
 
+        // A keep waits (queued, the latest) while the area is not known yet (spec 22), and is written once it is; a new
+        // world drops it (SceneChanged) – Pure/KeepQueue.cs
+        private readonly KeepQueue<(string why, Rig rig, bool rotate, bool measured)> _keepQueue = new();
+
         private void Keep(string why, Rig rig, bool rotate = true, bool measured = false)
         {
+            if (!_keepQueue.Ask((why, rig, rotate, measured), Trailer.AreaKnown(), out bool tell))
+            {
+                if (tell)
+                    MelonLogger.Msg($"Test Trailer: {Tag}kept: waiting for the area's name before writing – {why}");
+                return;
+            }
+            KeepNow(why, rig, rotate, measured);
+        }
+
+        private void KeepNow(string why, Rig rig, bool rotate, bool measured)
+        {
+            // a trailer whose objects went with their world: only its settled pose, kept in memory, is written – never one
+            // measured from what is gone
+            if (rig == null || (rig.Gone && (measured || !rig.Settled(out _, out _, out _, out _))))
+            {
+                MelonLogger.Msg($"Test Trailer: {Tag}not kept: the trailer's objects are gone and it has no settled pose – {why}; the file keeps its previous line");
+                return;
+            }
+            Trailer.ReadWorld(false);
             if (_profile == null)
                 Once.Warn("no profile", "kept: nothing written – the profile's name was not read in this world");
             string source;
@@ -861,15 +983,26 @@ namespace TestTrailer
             }
             if (!_rig.Reach(car, out var reach))
                 return;
+            // spec 24: no «T – hitch» while it is held still – once per approach, why
+            if (_rig.Held)
+            {
+                if (!_hinted)
+                {
+                    _hinted = true;
+                    MelonLogger.Msg($"Test Trailer: {Tag}'{car.Name}' at its parked trailer, which is held still ({_rig.HeldWhy}): no «{Mod.Key.Value} – hitch» until the ground under its wheels answers");
+                    Notify("The trailer is held still until its wheels find the ground");
+                }
+                return;
+            }
             float speed = car.Speed(out _);
-            bool ready = reach.Across <= HitchAcross && reach.Height <= HitchHeight && Math.Abs(reach.Yaw) <= HitchYaw && !float.IsNaN(speed) && speed < HitchSpeed;
+            bool ready = reach.Across <= HitchAcross && reach.Height <= _rig.HitchHeightLimit && Math.Abs(reach.Yaw) <= HitchYaw && !float.IsNaN(speed) && speed < HitchSpeed;
             if (ready && !_hinted)
             {
                 _hinted = true;
                 MelonLogger.Msg($"Test Trailer: {Tag}'{car.Name}''s hitch in reach: {reach.Across:0.00} m across, {reach.Height:0.00} m in height, {reach.Yaw:0}° to the trailer, {speed:0.00} m/s – «{Mod.Key.Value} – hitch»");
                 Notify($"{Mod.Key.Value} – hitch");
             }
-            else if (!ready && (reach.Across > 2f * HitchAcross || reach.Height > 2f * HitchHeight))
+            else if (!ready && (reach.Across > 2f * HitchAcross || reach.Height > 2f * _rig.HitchHeightLimit))
                 _hinted = false;
         }
 
@@ -879,6 +1012,7 @@ namespace TestTrailer
         private void Park(string why, string say, bool measured = false)
         {
             _rig.Park(why);
+            // spec 32: turned over with no free place to stand on its wheels it stays parked, lying (0.0.28 removed it)
             if (measured)
                 Keep("parked: " + why, _rig, true, true);
             else
@@ -915,6 +1049,34 @@ namespace TestTrailer
             MelonLogger.Msg($"Test Trailer: {Tag}follows the car: size {Look.Presets[_followSize].Name} taken away where it was ({why}); built behind the car once it stands at its new place");
         }
 
+        // --- through a portal (spec 22) ---------------------------------------------------------------------------------
+        // A portal takes the player while hitched: the trailer is taken away (no parked line left in the old area) and,
+        // once the new car stands in the new area, the same size is put behind it as the fast travel's follow does. A
+        // parked trailer stays in its own area.
+        private bool _portal;
+        private double _portalArrived;
+        public bool PortalPending => _portal && _followSize >= 0;
+
+        public void PortalTravel(string to)
+        {
+            if (_rig == null)
+                return;
+            if (!_rig.Hitched)
+            {
+                MelonLogger.Msg($"Test Trailer: {Tag}portal: the parked trailer stays in '{_map}'");
+                return;
+            }
+            var rig = _rig;
+            int size = Math.Max(0, Array.IndexOf(Look.Presets, rig.Preset));
+            End($"a portal takes it (to {to}): it travels with the car", null);
+            _record = null;
+            Put(null, "it travels through the portal");
+            _followSize = size;
+            _followSince = -1.0;
+            _portal = true;
+            MelonLogger.Msg($"Test Trailer: {Tag}portal: activated (to {to}), the trailer {Look.Presets[size].Name} hitched – it travels");
+        }
+
         private void FollowTick()
         {
             var car = Car();
@@ -938,11 +1100,18 @@ namespace TestTrailer
             {
                 MelonLogger.Warning($"Test Trailer: {Tag}follows the car: not hitched behind it ({e.GetType().Name}: {e.Message})");
             }
+            bool portal = _portal;
+            _portal = false;
+            string area = Trailer.AreaKnown() ? $"'{_map}'" : "the new area (its name not known yet)";
             if (_rig != null)
             {
-                MelonLogger.Msg($"Test Trailer: {Tag}follows the car: size {Look.Presets[size].Name} hitched behind '{car.Name}' at its new place");
+                MelonLogger.Msg(portal
+                    ? $"Test Trailer: {Tag}portal: arrived in {area}, the trailer put behind '{car.Name}'"
+                    : $"Test Trailer: {Tag}follows the car: size {Look.Presets[size].Name} hitched behind '{car.Name}' at its new place");
                 return;
             }
+            if (portal)
+                MelonLogger.Msg($"Test Trailer: {Tag}portal: arrived in {area}, no room behind '{car.Name}': parked beside it");
             Beside(size, car);
         }
 
@@ -1087,6 +1256,8 @@ namespace TestTrailer
                 Refuse(preset, $"the car leans {tilt:0}° (at most {Rig.MaxSpawnTilt:0}°)", "The car leans too far for the trailer");
                 return;
             }
+            if (tilt > 20f)
+                MelonLogger.Msg($"Test Trailer: a new trailer with the car leaning {tilt:0}° (at most {Rig.MaxSpawnTilt:0}°; 20° until 0.0.23)");
             if (_rig != null)
             {
                 End(_rig.Car.Id == car.Id ? $"rebuilt as size {preset.Name}" : "moved to this player's car", null);

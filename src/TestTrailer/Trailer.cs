@@ -43,7 +43,9 @@ namespace TestTrailer
     internal sealed class Rig
     {
         // --- parked (spec 13) ---------------------------------------------------------------------------------------
-        private const float RightFrom = 45f, SleepSpeed = 0.03f, SleepSpin = 0.03f, SleepAfter = 1f, CloseSeconds = 0.5f;
+        private const float RightFrom = 45f, SleepSpeed = 0.03f, SleepSpin = 0.03f, SleepAfter = 1f;
+        // spec 31: the re-hitching gap closes over 0.5 s for every 0.25 m of it (HitchLogic.CloseSeconds)
+        private float _closeSeconds = HitchLogic.CloseFor;
         private readonly Placement _place;
         private volatile bool _parked;
         private bool _held, _carIgnorePending, _sleepBroken, _asleep, _asleepTold, _closing, _closedTold;
@@ -62,6 +64,92 @@ namespace TestTrailer
         public volatile bool FollowCar;
         public float FollowJump;
         public bool Hitched => !_parked && _joint != null;
+
+        // spec 23: the towing car's body, and the trailer's rear centre at the frame's height (just out of the body) in that
+        // body's space, from both bodies' physics poses – where the car's Winch/WinchAttachPoints/Rear goes while hitched
+        public Rigidbody CarBody => _carBody;
+        public const float WinchRearOut = 0.05f;
+        // spec 24: who moved a car's Rear point (WinchRear's registry), and that car's id, read once (the car may go first)
+        private static int _ids;
+        public readonly int Id = System.Threading.Interlocked.Increment(ref _ids);
+        public int CarId { get; private set; }
+        // Held still (kinematic) until the ground under its wheels answers: no «T – hitch» and no hitch meanwhile
+        public bool Held => _held;
+        // Spec 33: each axle's anti-roll link from its two wheels' compressions a step ago (the wheels go left, right per axle)
+        private void AntiRoll()
+        {
+            for (int i = 0; i + 1 < _wheels.Length; i += 2)
+            {
+                var left = _wheels[i];
+                var right = _wheels[i + 1];
+                float rate = left.AntiRollRate;
+                if (rate <= 0f)
+                {
+                    left.AntiRollForce = right.AntiRollForce = 0f;
+                    continue;
+                }
+                float lc = left.Grounded ? left.Compression : 0f, rc = right.Grounded ? right.Compression : 0f;
+                left.AntiRollForce = rate * (lc - rc);
+                right.AntiRollForce = rate * (rc - lc);
+            }
+        }
+
+        // spec 33: the jockey wheel's leg set level to the horizon after a rope or a push
+        private bool _ropeWas;
+        private string _levelWhy;
+        private N3 _jockeyArmedAt;
+        private double _parkedAt = double.NegativeInfinity;
+        // spec 35: the parked trailer's position a frame ago, for the jump guard
+        private N3 _guardPos;
+        private bool _guardSet;
+        // spec 32: when a turned-over trailer is tried on its wheels again
+        private readonly UprightTries _uprightTries = new();
+        public string HeldWhy => _heldWhy;
+
+        // Spec 28: the trailer's own winch points, and a rope pulling it (the handbrake off meanwhile)
+        public Transform Root => _go != null ? _go.transform : null;
+        public Collider Box => _box;
+        // spec 31: how far in height a car's ball may be from the coupling to hitch it
+        public float HitchHeightLimit => HitchLogic.HeightLimit(Layout.AxleZ);
+        private TrailerHooks.Hook[] _hooks;
+        // spec 36: the rope's pull-through for a stuck trailer
+        public readonly WinchBoost Boost = new();
+        public bool BoostTold;
+        private double _winchPulledAt = double.NegativeInfinity;
+        private bool _winchToldPull;
+        public bool WinchPulled => Time.timeAsDouble - _winchPulledAt < WinchHookLogic.BrakeOffFor;
+        // 0.0.26: a rope on one of its points (the handbrake off, the stands up, the jockey wheel rolling – as the game's
+        // wreck lets go of its handbrake when a winch is attached), or pulled within the last half second
+        public bool OnRope => WinchPulled || TrailerHooks.HasRope(this);
+
+        // A rope on one of the trailer's points (WinchPatch, the host's physics): the force at the point, woken, its
+        // handbrake off for half a second after the last pull. Nothing while held still (kinematic) or gone.
+        public bool WinchPull(Vector3 force, Vector3 at, ForceMode mode, string why)
+        {
+            if (Gone || _held || Body == null || Body.isKinematic)
+                return false;
+            Body.AddForceAtPosition(force, at, mode);
+            bool first = !WinchPulled;
+            _winchPulledAt = Time.timeAsDouble;
+            if (first && !_winchToldPull)
+            {
+                _winchToldPull = true;
+                MelonLogger.Msg($"Test Trailer: winch: the trailer pulled by a rope: {why}{(_parked ? "; its handbrake off while the rope pulls" : "")}");
+            }
+            else if (first)
+                _winchToldPull = false;
+            return true;
+        }
+
+        public bool RearInCar(out N3 local)
+        {
+            local = default;
+            if (Gone || !Hitched || _carBody == null)
+                return false;
+            var at = N(Body.position) + N3.Transform(new N3(0f, Layout.LineY, Layout.Back - WinchRearOut), Q(Body.rotation));
+            local = N3.Transform(at - N(_carBody.position), NQ.Inverse(Q(_carBody.rotation)));
+            return true;
+        }
         // Managed: true once parked, readable after the world took its objects
         public bool WasParked => _parked;
         // Its objects gone with their world (a scene unloaded under it)
@@ -70,8 +158,9 @@ namespace TestTrailer
         public N3 LastCoupling;
         public NQ LastRotation = NQ.Identity;
 
-        public const float MaxSpawnTilt = 20f;
-        private const float MaxPitchFix = 25f, MaxRollFix = 20f, SpawnReach = 0.3f;
+        // spec 26: the car may lean up to 40° (it turns over near 46°, the trailers near 47–49°), the trailer roll up to the roll stop's 25° to it
+        public const float MaxSpawnTilt = 40f;
+        private const float MaxPitchFix = 25f, MaxRollFix = 25f, SpawnReach = 0.3f;
         private const float PitchLimit = 45f, YawSoftFrom = 85f, LimitHz = 2f, LimitDamping = 0.8f;
         // The roll stop (spec 10): free to ±25° against the car, then a spring and damper on both bodies, never more
         // than RollStopTimes × the trailer's weight × its half track nor half the car's righting moment
@@ -79,7 +168,7 @@ namespace TestTrailer
         private float _rollSpring, _rollDamper, _rollMaxTorque, _rollTorqueMax;
         private int _rollStopSteps;
         private const float OverloadTimes = 8f, OverloadSeconds = 0.5f, Jackknife = 110f, MaxTilt = 60f, MaxDrop = 2f, NoGroundSeconds = 2f;
-        private const double FirstStepSeconds = 1.5, IgnoreEvery = 2.0;
+        private const double IgnoreEvery = 2.0;
         private const int DrawSample = 150;
         private static readonly string[] GroundLayers =
         {
@@ -127,11 +216,21 @@ namespace TestTrailer
         private volatile string _stepFailure;
         private float _overload, _noGround;
         private int _steps, _stepsTotal;
+        // spec 39: the first-step watchdog counts from the end of the build; each build's steps timed
+        private double _builtAt;
+        private int _builtFrame;
+        private static readonly BuildClock BuildTimes = new();
+        private static bool _firstBuildTold;
+
+        private static void Lap(string name) => BuildTimes.Lap(name);
         private long _stepTicks, _stepMaxTicks;
         private double _forceSum, _forceSq, _forceJump, _forcePrev = -1.0;
         private int _forceN;
         private readonly Stopwatch _clock = Stopwatch.StartNew();
-        private double _nextTelemetry = 1.0, _nextIgnore = IgnoreEvery;
+        private double _nextTelemetry = 1.0, _nextIgnore = IgnoreEvery, _telemetryWritten = double.NegativeInfinity;
+        private bool _telemetryQuiet;
+        private int _airAt, _stopAt, _rollStopAt;
+        private long _stepsTotalAt;
         private readonly Max _max = new();
 
         // How far Fusion draws the car from its physics pose (sampled for the first frames)
@@ -172,6 +271,7 @@ namespace TestTrailer
             _place = place;
             Car = car;
             _carRoot = car.Root;
+            CarId = car.Root.GetInstanceID();
             _vehicle = car.Vehicle;
             _runner = runner;
             _carWheels = carWheels;
@@ -213,34 +313,24 @@ namespace TestTrailer
         // place null: hitched behind the car as at first; else hitched again or parked at that place (spec 13)
         public static Rig Create(Car car, NetworkRunner runner, Preset preset, Placement place, out string refusal, out string say)
         {
+            BuildTimes.Start();
             var root = car.Root;
             var hitch = Measure.HitchOf(root);
             var ground = Measure.GroundOf(root);
             var carWheels = Measure.RearWheels(root);
+            Lap("measuring the car");
             // One wheel set on every car (spec 12): radius 0.40 m, travel 0.35 m; the car's rear wheel drawn scaled to it
-            bool found = carWheels.Radius > 0.1f;
-            float carRadius = found ? carWheels.Radius : WheelSpec.Standard;
-            float carWidth = carWheels.Width > 0.05f ? carWheels.Width : 0.25f;
-            float scale = WheelSpec.Standard / carRadius;
-            var spec = new WheelSpec
-            {
-                Radius = WheelSpec.Standard,
-                Width = carWidth * scale,
-                Travel = WheelSpec.MaxTravel,
-                Track = carWheels.Track,
-                CarRadius = carRadius,
-                CarWidth = carWidth,
-                Scale = scale,
-                From = found ? "the car's rear wheels, scaled" : "plain (the car's rear wheels not found)",
-            };
+            var spec = WheelSpec.For(carWheels.Radius, carWheels.Width, carWheels.Track);
             var rig = new Rig(car, runner, preset, ground.Y - hitch.Point.Y, spec, carWheels, place) { _hitchCar = hitch.Point };
             try
             {
                 if (!rig.Build(hitch, ground, out refusal, out say))
                 {
                     rig.Destroy();
+                    BuildTimes.Stop();
                     return null;
                 }
+                rig.Built();
                 return rig;
             }
             catch
@@ -248,6 +338,23 @@ namespace TestTrailer
                 rig.Destroy();
                 throw;
             }
+        }
+
+        // Spec 39: the watchdog's clock starts now; the build's time said for the first of the run and for a slow one
+        private void Built()
+        {
+            _builtAt = _clock.Elapsed.TotalSeconds;
+            _builtFrame = Time.frameCount;
+            Lap("the build's log lines");
+            BuildTimes.Stop();
+            double total = BuildTimes.TotalMs;
+            bool first = !_firstBuildTold;
+            if (!BuildClock.Tell(total, first))
+                return;
+            _firstBuildTold = true;
+            string kind = _ghost ? "a drawn copy" : _parked ? "parked" : "hitched";
+            MelonLogger.Msg($"Test Trailer: build: size {Preset.Name} {kind}{(first ? ", the first of this run" : "")}, {BuildTimes.Report(total)} " +
+                            $"(the first-step watchdog counts from here: {FirstStep.Seconds} s and {FirstStep.Frames} frames)");
         }
 
         private bool Build(Measure.Hitch hitch, Measure.Ground ground, out string refusal, out string say)
@@ -265,6 +372,7 @@ namespace TestTrailer
             bool ghost = _place != null && _place.Ghost;
             _ghost = ghost;
             _addOn = Probe.AddOn(_runner, out string addOnWhere);
+            Lap("the physics add-on");
             if (_addOn == null && !ghost)
             {
                 refusal = "Fusion's physics add-on (RunnerSimulatePhysics3D) not found: the wheels could not step with the game's physics";
@@ -291,7 +399,9 @@ namespace TestTrailer
                 return false;
             }
             string tireHow = Tire();
+            Lap("the tyre");
             string surfaceHow = Surfaces();
+            Lap("the surfaces");
 
             var l = Layout;
             var w = l.Wheels;
@@ -405,7 +515,7 @@ namespace TestTrailer
                         break;
                     if (attempt >= 3)
                     {
-                        refusal = $"the ground behind the car is too uneven: the {highest.Name} wheel would start {highestRise * 100f:0.0} cm over its static height, inside its bump stop (from {Wheel.BumpFrom * 100f:0} cm)";
+                        refusal = $"the ground behind the car is too uneven: the {highest.Name} wheel would start {highestRise * 100f:0.0} cm over its static height, inside its bump stop (from {highest.BumpFrom * 100f:0} cm)";
                         say = "The ground behind the car is too uneven";
                         return false;
                     }
@@ -447,8 +557,10 @@ namespace TestTrailer
             _go.transform.position = U(origin);
 
             // Looks, on their own object (Visuals places it every frame from the drawn car)
+            Lap("the body's layout and place");
             string looksHow = Looks();
             CarDrawnSource();
+            Lap("the car's drawn source");
 
             // The joint takes its zero angles from the bodies' relative rotation when it is connected: the trailer is made
             // at the car's own rotation (the coupling on the hitch), connected, and only then turned round the coupling
@@ -514,8 +626,11 @@ namespace TestTrailer
             }
             // Never touching the towing car (set again every 2 s for parts fitted later), nor the ground's terrain
             // colliders (all found at hitching; later ones when a wheel stands on them): trees, rocks, cars and objects still meet it
+            Lap("the rigid body");
             string ignoreLine = ghost ? "a drawn copy: no collisions" : IgnoreCar(true);
+            Lap("apart from the car's colliders");
             string terrainLine = ghost ? "" : IgnoreTerrain(true);
+            Lap("terrain");
             // Built parked near a car (loaded, or a new size): the car's collisions come back once nothing overlaps
             _carIgnorePending = !jointed && !ghost;
 
@@ -525,6 +640,7 @@ namespace TestTrailer
             float jockeyMass = 1f / (1f / Preset.Mass + jr.Z * jr.Z / Math.Max(1f, inertia.X) + jr.X * jr.X / Math.Max(1f, inertia.Z));
             _jockey = new Jockey(Preset.Mass * _gravity * tonguePercent / 100f, jockeyMass);
             string stickHow = Sticks(com, inertia);
+            Lap("stick points");
 
             // The hitch: a ball, its anchors set by hand and meeting at once. Twist axis = up, so the joint's X is the
             // yaw: free to ±85°, a soft stop past it (its own spring from the yaw inertia round the hitch). Secondary
@@ -547,6 +663,7 @@ namespace TestTrailer
             // over 0.5 s (Step), then locked
             var gap = hitchWorld - origin;
             _gap0 = _place != null && _place.Hitch ? gap.Length() : 0f;
+            _closeSeconds = HitchLogic.CloseSeconds(_gap0);
             _closing = _gap0 > 0.002f;
             if (jointed)
             {
@@ -589,6 +706,9 @@ namespace TestTrailer
             _go.transform.rotation = U(placed);
             Body.rotation = U(placed);
             Body.position = U(origin);
+            Lap("the joint and the place");
+            _hooks = TrailerHooks.Make(this, _go.transform, Layout, ghost ? "guest: " : "");
+            Lap("winch points");
 
             if (jointed)
             {
@@ -599,7 +719,9 @@ namespace TestTrailer
                 var worldCom = origin + N3.Transform(com, placed);
                 Body.linearVelocity = U(atHitch - N3.Cross(N(spin), origin - worldCom));
                 _carLamps = CarLamps.Of(_carRoot);
+                Lap("the car's lamps");
                 _dirt = Dirt.Of(_carRoot, out _dirtHow);
+                Lap("the dirt probe");
                 try
                 {
                     _status = _carRoot.GetComponentInChildren<NetworkedVehicleStatus>(true);
@@ -624,7 +746,9 @@ namespace TestTrailer
                 if (ghost && !_parked)
                 {
                     _carLamps = CarLamps.Of(_carRoot);
+                    Lap("the car's lamps");
                     _dirt = Dirt.Of(_carRoot, out _dirtHow);
+                    Lap("the dirt probe");
                 }
             }
             LastCoupling = origin;
@@ -684,7 +808,9 @@ namespace TestTrailer
                 say = "Test trailer: could not join the physics step";
                 return false;
             }
+            Lap("joining Fusion's step");
             Visuals();
+            Lap("the first drawing (lamps, halos)");
 
             MelonLogger.Msg($"Test Trailer: size {Preset.Name} {(jointed ? $"hitched to '{Car.Name}' ({_carMass:0} kg)" : $"built parked, the looks and the Z from '{Car.Name}'")}: {Preset.Mass:0} kg, body {Preset.Length} x {Preset.Width} x {Preset.Height} m " +
                             $"{(l.Chamfered ? $"(lower edges chamfered {l.ChamferSize:0.00} m, the collider too; the rails as long as the flat bottom, square ends)" : "")}" +
@@ -696,7 +822,7 @@ namespace TestTrailer
             MelonLogger.Msg($"Test Trailer: wheels: one set, radius {w.Radius:0.000} m, from {w.From} (the car's rear wheel r {w.CarRadius:0.000} m, width {w.CarWidth:0.000} m, scaled by {w.Scale:0.000}), " +
                             $"width {w.Width:0.000} m, travel {w.Travel:0.00} m (the car's {_carWheels.Travel:0.00}), " +
                             $"{_wheels.Length} of them at ±{l.WheelX:0.000} m (the car's track {w.Track:0.000}), axle{(l.Axles.Length > 1 ? "s" : "")} at z {string.Join(", ", Array.ConvertAll(l.Axles, z => z.ToString("0.000")))}{(l.Axles.Length > 1 ? $" ({l.Spacing:0.00} m apart{(Preset.Model != null ? ", the model's" : $": the wheel's diameter + {Layout.TandemGap} m, at least {Layout.TandemSpacing}")})" : "")}; " +
-                            $"springs {_wheels[0].SpringOmega / (2f * Math.PI):0.00} Hz on the load (ω {_wheels[0].SpringOmega:0.00} rad/s, sag {_wheels[0].StaticCompression:0.000} m{(_wheels[0].SpringOmega > Wheel.Omega + 1e-3f ? ", stiffened: the travel is short" : "")}); looks: {looksHow}");
+                            $"springs {_wheels[0].SpringOmega / (2f * Math.PI):0.00} Hz on the load (ω {_wheels[0].SpringOmega:0.00} rad/s, sag {_wheels[0].StaticCompression:0.000} m, travel {_wheels[0].Travel:0.000} m{(_wheels[0].SpringOmega < Wheel.Omega - 1e-3f ? $", softer for its light load {_wheels[0].Load:0} kg a wheel (spec 25: {Gains.LightHz} Hz at {Gains.LightLoad:0} kg and under, {Gains.HeavyHz} at {Gains.HeavyLoad:0} and over), the bump stop's ramp from +{_wheels[0].BumpFrom:0.00} m" : "")}{(_wheels[0].AntiRollRate > 0f ? $", an anti-roll link across the axle {_wheels[0].AntiRollRate:0} N/m (spec 33)" : "")}); looks: {looksHow}");
             MelonLogger.Msg($"Test Trailer: wheels: side from the car's wheel ({_carWheels.SideHow}), base rotation identity (left) / 180° about up (right); " +
                             $"{(_wheelNotes.Count > 0 ? string.Join("; ", _wheelNotes) : "no copies")}; scale the source's absolute × {w.Scale:0.000}; spin about the axle each drawn frame from the ground speed; " +
                             $"bump stop at +{Wheel.BumpRise:0.00} m over static ({bumpHow}), fenders {Layout.FenderGap} m over the static wheel top; stick points {stickHow}");
@@ -717,7 +843,7 @@ namespace TestTrailer
             MelonLogger.Msg($"Test Trailer: wheels at {(jointed ? "hitching" : "building")}{lines}");
             if (_place != null && _place.Hitch)
                 MelonLogger.Msg($"Test Trailer: hitched again by '{Car.Name}' (gap {_gap0:0.000} m: {Math.Sqrt(gap.X * gap.X + gap.Z * gap.Z):0.000} across, {gap.Y:+0.000;-0.000;0.000} in height, " +
-                                $"closed over {CloseSeconds} s by the joint's linear limit, then locked; the joint centred on the car: made at the car's pose and turned back to the trailer's, " +
+                                $"closed over {_closeSeconds:0.0} s by the joint's linear limit, then locked; the joint centred on the car: made at the car's pose and turned back to the trailer's, " +
                                 $"{Yaw(carRotation, placed):+0.0;-0.0;0.0}° to it; the Z rebuilt for this car's hitch: step {l.Step:+0.000;-0.000;0.000} m{(l.Lift > 0f ? ", lifted 0.10" : "")})");
             if (!jointed)
                 MelonLogger.Msg($"Test Trailer: parked build: {placeHow}; held still (kinematic) until the ground under all its wheels answers; jockey wheel {_jockey.Describe()}");
@@ -853,69 +979,39 @@ namespace TestTrailer
         private string Sticks(N3 com, N3 inertia)
         {
             float dt = StepDt();
-            float Mass(N3 at, N3 n)
-            {
-                var c = N3.Cross(at - com, n);
-                return 1f / (1f / Preset.Mass + c.X * c.X / Math.Max(1f, inertia.X) + c.Y * c.Y / Math.Max(1f, inertia.Y) + c.Z * c.Z / Math.Max(1f, inertia.Z));
-            }
-            float least = float.MaxValue, leastAlong = float.MaxValue, load = 0f;
-            foreach (var wheel in _wheels)
-            {
-                float across = Mass(wheel.RestContact, Right), along = Mass(wheel.RestContact, Forward);
-                wheel.SetStick(across / _wheels.Length, along / _wheels.Length, dt);
-                least = Math.Min(least, across / _wheels.Length);
-                leastAlong = Math.Min(leastAlong, along / _wheels.Length);
-                load = wheel.Load;
-            }
-            // Parked, every in-plane stick point holds the one body at once: the braked wheels (across and along), the
-            // jockey wheel and the stands (one gain for both ways each). Each contact's effective mass ÷ D, D the count of
-            // all those in-plane directions, then ÷ more if the sum over them on the smallest of those masses would still
-            // pass ω·dt 0.5 or c·dt/m 0.5 (the whole parked system's worst case)
+            // Hitched each wheel's effective mass ÷ the wheels; parked every in-plane stick point holds the one body at once:
+            // the braked wheels (across and along), the jockey wheel and the stands (one gain for both ways each), each
+            // contact's effective mass ÷ D, D the count of all those in-plane directions, then ÷ more if the sum over them on
+            // the smallest of those masses would still pass ω·dt 0.5 or c·dt/m 0.5 (Pure/Gains.cs, Gains.Shared)
+            var contacts = Array.ConvertAll(_wheels, w => w.RestContact);
             var jockeyAt = Jockey.Mount - new N3(0f, -Layout.Ground, 0f);
-            var masses = new List<float>();
-            foreach (var wheel in _wheels)
+            var feet = _stands.ConvertAll(st => st.FootBottom(0f));
+            var shared = Gains.Shared(Preset.Mass, com, inertia, contacts, jockeyAt, feet, dt);
+            float least = float.MaxValue, leastAlong = float.MaxValue, load = 0f;
+            for (int i = 0; i < _wheels.Length; i++)
             {
-                masses.Add(Mass(wheel.RestContact, Right));
-                masses.Add(Mass(wheel.RestContact, Forward));
+                _wheels[i].SetStick(shared.Across[i], shared.Along[i], dt);
+                least = Math.Min(least, shared.Across[i]);
+                leastAlong = Math.Min(leastAlong, shared.Along[i]);
+                load = _wheels[i].Load;
             }
-            float jockeyPlane = Math.Min(Mass(jockeyAt, Right), Mass(jockeyAt, Forward));
-            masses.Add(jockeyPlane);
-            masses.Add(jockeyPlane);
-            foreach (var stand in _stands)
-            {
-                var foot = stand.FootBottom(0f);
-                float plane = Math.Min(Mass(foot, Right), Mass(foot, Forward));
-                masses.Add(plane);
-                masses.Add(plane);
-            }
-            float directions = masses.Count, smallest = float.MaxValue, total = 0f;
-            foreach (var m in masses)
-            {
-                smallest = Math.Min(smallest, m);
-                total += m;
-            }
-            var (_, _, omegaP, zetaP) = Wheel.StickGains(1f, dt);
-            // the sum of k = (m / D) ω² and c = 2 ζ ω m / D over all directions, on the smallest mass
-            float systemOmegaDt = (float)Math.Sqrt(total / directions / smallest) * omegaP * dt;
-            float systemDamp = 2f * zetaP * omegaP * dt * total / directions / smallest;
-            float scale = Math.Max(1f, Math.Max(systemDamp / Wheel.StickDampDt, (systemOmegaDt / Wheel.StickOmegaDt) * (systemOmegaDt / Wheel.StickOmegaDt)));
-            float divisor = directions * scale;
-            foreach (var wheel in _wheels)
-                wheel.SetParkedStick(Mass(wheel.RestContact, Right) / divisor, Mass(wheel.RestContact, Forward) / divisor, dt);
-            float jockey = jockeyPlane / divisor;
+            var share = shared.Parked;
+            float directions = share.Directions, smallest = share.Smallest, divisor = share.Divisor;
+            for (int i = 0; i < _wheels.Length; i++)
+                _wheels[i].SetParkedStick(shared.ParkedAcross[i], shared.ParkedAlong[i], dt);
+            float jockey = shared.Jockey;
             _jockey?.SetStick(jockey, dt);
-            int vertical = _wheels.Length + 1 + _stands.Count;
-            foreach (var stand in _stands)
-            {
-                var foot = stand.FootBottom(0f);
-                stand.SetGains(Mass(foot, Up) / vertical, Math.Min(Mass(foot, Right), Mass(foot, Forward)) / divisor, dt);
-            }
+            int vertical = shared.Vertical;
+            for (int i = 0; i < _stands.Count; i++)
+                _stands[i].SetGains(shared.StandVertical[i], shared.StandPlane[i], dt);
             float leastParked = smallest / divisor;
             string parkedHow = $"parked: {directions:0} in-plane directions share the body (÷ {divisor:0.0}): the whole system's worst ω·dt " +
-                               $"{(float)Math.Sqrt(1f / scale) * systemOmegaDt:0.00}, c·dt/m {systemDamp / scale:0.00} on the smallest {smallest:0} kg; a contact's smallest {leastParked:0} kg, " +
+                               $"{share.WorstOmegaDt:0.00}, c·dt/m {share.WorstDamp:0.00} on the smallest {smallest:0} kg; a contact's smallest {leastParked:0} kg, " +
                                $"the jockey wheel's {jockey:0} kg{(_stands.Count > 0 ? $", the stands' vertical ÷ {vertical}" : "")}";
             var (k, c, omega, zeta) = Wheel.StickGains(least, dt);
-            return $"on the effective mass at each contact, hitched the smallest {least:0} kg across and {leastAlong:0} kg along a wheel (its load {load:0} kg): " +
+            return $"on the effective mass at each contact, hitched the smallest {least:0} kg across and {leastAlong:0} kg along a wheel (its load {load:0} kg; " +
+                   $"÷ {shared.HitchedAcross.Divisor:0.00} across, ÷ {shared.HitchedAlong.Divisor:0.00} along: the wheels' sum at worst ω·dt {Math.Max(shared.HitchedAcross.WorstOmegaDt, shared.HitchedAlong.WorstOmegaDt):0.00}, " +
+                   $"c·dt/m {Math.Max(shared.HitchedAcross.WorstDamp, shared.HitchedAlong.WorstDamp):0.00}): " +
                    $"{omega / (2f * Math.PI):0.00} Hz, ζ {zeta:0.00}, across {k:0} N/m and {c:0} N·s/m (ω·dt {omega * dt:0.00}, c·dt/m {c * dt / Math.Max(1f, least):0.00} at dt {dt:0.000} s); " +
                    parkedHow;
         }
@@ -955,8 +1051,7 @@ namespace TestTrailer
             Wheel weakest = null;
             foreach (var wheel in _wheels)
             {
-                var r = wheel.Mount - com;
-                float mass = 1f / (1f / Preset.Mass + r.Z * r.Z / Math.Max(1f, inertia.X) + r.X * r.X / Math.Max(1f, inertia.Z));
+                float mass = Gains.Vertical(Preset.Mass, com, inertia, wheel.Mount);
                 wheel.SetBump(mass, dt);
                 if (mass < least)
                 {
@@ -965,7 +1060,7 @@ namespace TestTrailer
                 }
             }
             return weakest == null ? "no wheels"
-                : $"a linear ramp from +{Wheel.BumpFrom:0.00} m, stiffness {weakest.BumpStiffness:0} N/m and damper {weakest.BumpDamper:0} N·s/m (ζ {Wheel.BumpZeta}) " +
+                : $"a linear ramp from +{weakest.BumpFrom:0.00} m, stiffness {weakest.BumpStiffness:0} N/m and damper {weakest.BumpDamper:0} N·s/m (ζ {Wheel.BumpZeta}) " +
                   $"from the smallest effective wheel mass {least:0} kg ({weakest.Name}), ω·dt {weakest.BumpOmegaDtActual:0.00} at dt {dt:0.000} s; " +
                   $"all of a wheel's force at most {Wheel.MaxTimes} × its weight; absorbing: on rebound only {Wheel.BumpRebound} of its spring pushes back; " +
                   $"shocks (spec 20) rebound {Wheel.ReboundTimes} × compression within c·dt/m {Wheel.DampDt}: {weakest.Shock(dt)}";
@@ -977,21 +1072,7 @@ namespace TestTrailer
         // The boxes' inertia round the centre of mass (Trailer Lab's BoxInertia), as the mass is split (spec 10): the
         // chassis with its axles and wheels (20 %) at the rails' middle, the shell (15 %) as the body's box, the load
         // (65 %) packed on the floor
-        private N3 Inertia(N3 com)
-        {
-            var l = Layout;
-            var chassis = new N3(2f * l.WheelX + l.Wheels.Width, 0.4f, Preset.Length);
-            var load = new N3(Preset.Width, l.LoadHeight, Preset.Length - 2f * Math.Abs(l.LoadZ));
-            return BoxInertia(Layout.ChassisShare * Preset.Mass, chassis, new N3(0f, l.LineY, l.BodyCentre.Z) - com)
-                   + BoxInertia(Layout.ShellShare * Preset.Mass, l.BodySize, l.BodyCentre - com)
-                   + BoxInertia(Layout.LoadShare * Preset.Mass, load, new N3(0f, l.FloorY + l.LoadHeight / 2f, l.BodyCentre.Z + l.LoadZ) - com);
-        }
-
-        private static N3 BoxInertia(float mass, N3 size, N3 offset)
-        {
-            var m = size * size / 12f + offset * offset;
-            return mass * new N3(m.Y + m.Z, m.X + m.Z, m.X + m.Y);
-        }
+        private N3 Inertia(N3 com) => Gains.Inertia(Layout, com);
 
         // --- grip ----------------------------------------------------------------------------------------------------
         // The car's tyre: its rear left wheel's friction as the car drives now (VehicleBase.GetWheelTireFriction, a
@@ -1192,17 +1273,21 @@ namespace TestTrailer
             _look.transform.position = _go.transform.position;
             _look.transform.rotation = _go.transform.rotation;
             var material = Look.MakeMaterial(_carRoot, out string materialHow);
+            Lap("the material");
             _assets.Add(material);
             _damageHow = Look.DamageTextures(material);
+            Lap("the damage textures");
             _carOrigin = new N3(0f, Layout.Ground + Look.CarOriginOverGround, Layout.BodyCentre.Z);
             var bodyMesh = CarMesh(Look.ToMesh(Look.Body(Layout), "TestTrailer"), _carOrigin);
             _assets.Add(bodyMesh);
             var bodyPart = Part("Body", bodyMesh, material, _look.transform);
             bodyPart.transform.localPosition = U(_carOrigin);
             _bodyRenderer = bodyPart.GetComponent<MeshRenderer>();
+            Lap("the body's mesh");
             string modelHow = "";
             if (Preset.Model != null)
                 modelHow = ModelLook(material) + "; ";
+            Lap("the model (masks)");
             Mesh fallback = null;
             int copied = 0;
             foreach (var wheel in _wheels)
@@ -1225,9 +1310,12 @@ namespace TestTrailer
                 }
                 Part("Tyre", fallback, material, holder.transform);
             }
+            Lap("the car's wheels copied");
             string spareHow = Spares(material, ref fallback);
+            Lap("spares");
             // the wheels' tracks in mud and snow (spec 21): copies of the car's own wheel trax object
             _tracks = Tracks.Make(_carRoot, _carWheels, _wheels, _look.transform, Layout.Wheels.Scale, out _tracksHow);
+            Lap("tracks (probe)");
             // The axles with their leaf springs, drawn with the wheels: they follow the compression
             var axleMesh = CarMesh(Look.ToMesh(Look.Axle(Layout), "TestTrailerAxle"), N3.Zero);
             _assets.Add(axleMesh);
@@ -1241,6 +1329,7 @@ namespace TestTrailer
                 foreach (float side in new[] { -1f, 1f })
                     foreach (float end in new[] { -1f, 1f })
                         _leaves.Add((i, side, end, Part($"Leaf {i + 1} {(side < 0f ? "left" : "right")} {(end < 0f ? "back" : "front")}", unit, material, _look.transform).transform));
+            Lap("axles and leaves");
             try
             {
                 _lampsHow = Lamps(material);
@@ -1250,8 +1339,11 @@ namespace TestTrailer
                 _lampsHow = $"none: they could not be made ({e.GetType().Name}: {e.Message})";
                 _lamps = null;
             }
+            Lap("the trailer's lamps");
             JockeyLook(material, unit);
+            Lap("the jockey wheel");
             _standsHow = StandsLook(material, unit);
+            Lap("the stands");
             return $"{copied} of {_wheels.Length} wheels the car's own drawn wheels ({_stripped} other components taken off the copies, {_blocks.Count} renderers' property blocks copied)" +
                    $"{(copied < _wheels.Length ? $", {_wheels.Length - copied} plain" : "")}; {spareHow}{modelHow}material {materialHow}";
         }
@@ -1950,7 +2042,7 @@ namespace TestTrailer
             var collider = hit.collider;
             ok = false;
             if (collider != null && (_box == null || collider.Pointer != _box.Pointer) && !_carColliders.Contains(collider.Pointer)
-                && !(_carRoot != null && collider.transform.IsChildOf(_carRoot)))
+                && !(_carRoot != null && collider.transform.IsChildOf(_carRoot)) && !TrailerHooks.IsHook(collider) && !TrailerHooks.IsRopeDummy(collider))
             {
                 var body = collider.attachedRigidbody;
                 ok = body == null || (body.isKinematic && (Body == null || body.Pointer != Body.Pointer) && (_carBody == null || body.Pointer != _carBody.Pointer));
@@ -1973,7 +2065,7 @@ namespace TestTrailer
         // Rock, CampableRock, Objects). The towing car and any test trailer (one going this very frame) do not count.
         private const float LowBand = 0.15f, DefaultFrom = 0.35f;
 
-        private bool Room(NQ rotation, N3 hitchWorld, out string blocker)
+        private bool Room(NQ rotation, N3 hitchWorld, out string blocker, bool carCounts = false)
         {
             var l = Layout;
             int all = 0;
@@ -1985,11 +2077,12 @@ namespace TestTrailer
             }
             int noDefault = all & ~(1 << Math.Max(0, LayerMask.NameToLayer("Default")));
             float top = l.FloorY + Preset.Height;
-            return Clear(rotation, hitchWorld, l.Ground + LowBand, l.Ground + DefaultFrom, noDefault, out blocker)
-                   && Clear(rotation, hitchWorld, l.Ground + DefaultFrom, top, all, out blocker);
+            return Clear(rotation, hitchWorld, l.Ground + LowBand, l.Ground + DefaultFrom, noDefault, out blocker, carCounts)
+                   && Clear(rotation, hitchWorld, l.Ground + DefaultFrom, top, all, out blocker, carCounts);
         }
 
-        private bool Clear(NQ rotation, N3 hitchWorld, float bottom, float top, int mask, out string blocker)
+        // carCounts (spec 24, a put-back): the car it was hitched to is in the way as anything else
+        private bool Clear(NQ rotation, N3 hitchWorld, float bottom, float top, int mask, out string blocker, bool carCounts = false)
         {
             blocker = null;
             var l = Layout;
@@ -2001,7 +2094,9 @@ namespace TestTrailer
             for (int i = 0; i < n; i++)
             {
                 var hit = hits[i];
-                if (hit == null || _carColliders.Contains(hit.Pointer) || (_carRoot != null && hit.transform.IsChildOf(_carRoot)) || hit.transform.root.name == "TestTrailer")
+                // 0.0.27: nor the game's rope-end body (a winch's dummy anchor) we keep at one of its points
+                if (hit == null || hit.transform.root.name == "TestTrailer" || TrailerHooks.IsRopeDummy(hit) ||
+                    (!carCounts && (_carColliders.Contains(hit.Pointer) || (_carRoot != null && hit.transform.IsChildOf(_carRoot)))))
                     continue;
                 float over = hit.bounds.max.y - groundY;
                 blocker = $"'{hit.name}' ({LayerMask.LayerToName(hit.gameObject.layer)}, its top {over:0.00} m over the ground under the trailer)";
@@ -2175,7 +2270,21 @@ namespace TestTrailer
         // --- the physics step ----------------------------------------------------------------------------------------
         // Called by Fusion's physics add-on right before it steps the scene: the wheels' forces for this step. Nothing
         // may escape from here into the game's step: a failure is noted and the frame detaches the trailer.
+        // spec 37: every physics step's time for the frame-rate line
         private void Step()
+        {
+            long t0 = Stopwatch.GetTimestamp();
+            try
+            {
+                StepInner();
+            }
+            finally
+            {
+                PerfProbe.AddStep(Stopwatch.GetTimestamp() - t0);
+            }
+        }
+
+        private void StepInner()
         {
             if (!_subscribed || _stepFailure != null)
                 return;
@@ -2232,6 +2341,7 @@ namespace TestTrailer
                 Overrun(carRot, forward, dt);
                 bool any = false;
                 float braking = 0f;
+                AntiRoll();
                 foreach (var wheel in _wheels)
                 {
                     wheel.Step(this, position, rotation, up, forward, dt);
@@ -2279,12 +2389,13 @@ namespace TestTrailer
         // networked gear (NetworkedVehicleStatus.GearboxGear) under 0, or the car moving backward along its own forward.
         // spec 20: only a sustained push (0.0.16 braked on bump spikes in 178 of 417 driving seconds) – a 0.4 s filter, over
         // the on line for 0.3 s before it engages, and none in a step with a wheel off the ground or at its bump stop
-        public const float BrakeOn = 0.08f, BrakeOff = 0.04f, BrakeShare = 0.6f, BrakeFade = 0.2f, PushFilter = 0.4f, BrakeHold = 0.3f;
-        private float _overFor, _airFor;
+        // (its state Unity-free: Pure/OverrunBrake.cs)
+        public const float BrakeOn = OverrunBrake.BrakeOn, BrakeOff = OverrunBrake.BrakeOff, BrakeShare = OverrunBrake.BrakeShare,
+            BrakeFade = OverrunBrake.BrakeFade, PushFilter = OverrunBrake.PushFilter, BrakeHold = OverrunBrake.BrakeHold;
+        private readonly OverrunBrake _brake = new();
         private int _airSteps, _airAllSteps, _stopSteps;
-        public const float AirHold = 0.1f;
-        private float _push, _brakeFade, _pushMax;
-        private bool _brakeOn, _reverseLatch, _reverseTold;
+        public const float AirHold = OverrunBrake.AirHold;
+        private bool _reverseLatch, _reverseTold;
         private double _brakeSum;
         private int _brakeSteps, _brakeAllSteps;
         private NetworkedVehicleStatus _status;
@@ -2295,23 +2406,13 @@ namespace TestTrailer
         {
             float weight = Preset.Mass * _gravity;
             // the push, a step old; unread (the joint's force failed) or re-hitching (the gap closing): no push, no brake
+            bool read = false;
+            float push = 0f;
             if (!_closing && Force(out var f))
             {
-                float push = -(f.x * forward.X + f.y * forward.Y + f.z * forward.Z);
-                _push += (push - _push) * (dt / (PushFilter + dt));
-                _pushMax = Math.Max(_pushMax, _push);
+                read = true;
+                push = -(f.x * forward.X + f.y * forward.Y + f.z * forward.Z);
             }
-            else
-            {
-                _push = 0f;
-                _brakeOn = false;
-                _brakeFade = 0f;
-            }
-            _overFor = _push > BrakeOn * weight ? _overFor + dt : 0f;
-            if (!_brakeOn && _overFor >= BrakeHold)
-                _brakeOn = true;
-            else if (_brakeOn && _push < BrakeOff * weight)
-                _brakeOn = false;
             // a wheel off the ground for 0.1 s: the brake fades out (a wheel on its stop, as the outer one in a downhill
             // turn, still brakes)
             bool inAir = false, atStop = false;
@@ -2320,8 +2421,6 @@ namespace TestTrailer
                 inAir |= !wheel.Grounded;
                 atStop |= wheel.AtBumpStop;
             }
-            _airFor = inAir ? _airFor + dt : 0f;
-            bool unsettled = _airFor >= AirHold;
             _airAllSteps++;
             if (inAir)
                 _airSteps++;
@@ -2344,24 +2443,18 @@ namespace TestTrailer
             var v = _carBody.linearVelocity;
             if (v.x * carForward.X + v.y * carForward.Y + v.z * carForward.Z < -0.3f)
                 reverse = true;
+            float total = _brake.Step(read, push, weight, inAir, reverse, dt);
             if (reverse != _reverseLatch)
             {
                 _reverseLatch = reverse;
                 _reverseTold = false;
             }
-            if (reverse)
+            if (reverse && _brake.On && !_reverseTold)
             {
-                _brakeFade = 0f;
-                if (_brakeOn && !_reverseTold)
-                {
-                    _reverseTold = true;
-                    _reverseBlocked = true;
-                }
+                _reverseTold = true;
+                _reverseBlocked = true;
             }
-            else
-                _brakeFade = Math.Clamp(_brakeFade + (_brakeOn && !unsettled ? dt : -dt) / BrakeFade, 0f, 1f);
             // shared over every wheel: a lifted or slow wheel's share is lost, not put on the others
-            float total = _brakeFade * BrakeShare * Math.Max(0f, _push);
             float each = _wheels.Length > 0 ? total / _wheels.Length : 0f;
             foreach (var wheel in _wheels)
                 wheel.BrakeAsk = each;
@@ -2388,7 +2481,7 @@ namespace TestTrailer
                 return;
             }
             _closeTime += dt;
-            if (_closeTime >= CloseSeconds)
+            if (_closeTime >= _closeSeconds)
             {
                 _joint.xMotion = ConfigurableJointMotion.Locked;
                 _joint.yMotion = ConfigurableJointMotion.Locked;
@@ -2396,7 +2489,7 @@ namespace TestTrailer
                 _closing = false;
                 return;
             }
-            _joint.linearLimit = new SoftJointLimit { m_Limit = _gap0 * (1f - _closeTime / CloseSeconds) + 0.002f };
+            _joint.linearLimit = new SoftJointLimit { m_Limit = _gap0 * (1f - _closeTime / _closeSeconds) + 0.002f };
         }
 
         // Inside the physics step: the joint lets go at once (every motion free) and the trailer is parked; the frame
@@ -2459,15 +2552,40 @@ namespace TestTrailer
             var up = N3.Transform(Up, rotation);
             var forward = N3.Transform(Forward, rotation);
             bool any = false;
+            AntiRoll();
             foreach (var wheel in _wheels)
             {
-                wheel.Step(this, position, rotation, up, forward, dt, true);
+                wheel.Step(this, position, rotation, up, forward, dt, !OnRope);
                 any |= wheel.Grounded;
                 _standWheelSteps++;
                 if (wheel.Grounded && wheel.Sliding)
                     _standSlides++;
             }
-            _jockey?.Step(this, position, rotation);
+            if (_jockey != null)
+            {
+                // 0.0.26: on a rope the jockey wheel rolls (no stick point in the ground's plane)
+                bool onRope = OnRope;
+                _jockey.Rolling = onRope;
+                // spec 33/34: once the rope is off, or it was pushed more than 2 m from where its leg was set (not in the first
+                // 5 s after parking), the leg is set to its stance when it is slow
+                if (_ropeWas && !onRope)
+                    _levelWhy = "the rope is off";
+                else if (!onRope && _jockey.Armed && _levelWhy == null && N3.Distance(position, _jockeyArmedAt) > JockeyLogic.MovedFar &&
+                         _clock.Elapsed.TotalSeconds - _parkedAt >= JockeyLogic.SettleAfterKey)
+                    _levelWhy = $"moved {N3.Distance(position, _jockeyArmedAt):0.0} m";
+                _ropeWas = onRope;
+                if (_levelWhy != null && !onRope && Body.linearVelocity.magnitude < 0.3f)
+                {
+                    float before = _jockey.Armed ? _jockey.Rest : float.NaN;
+                    if (_jockey.Stance(this, position, rotation, Layout.Ground))
+                    {
+                        _jockeyArmedAt = position;
+                        MelonLogger.Msg($"Test Trailer: jockey wheel: its leg set to its stance, the coupling at the ball's height over the ground ({_levelWhy}): {(float.IsNaN(before) ? "" : $"{before:0.00} → ")}{_jockey.Rest:0.00} m under its clamp on '{GroundName(_jockey.GroundId)}'");
+                    }
+                    _levelWhy = null;
+                }
+                _jockey.Step(this, position, rotation);
+            }
             foreach (var stand in _stands)
                 stand.Step(this, position, rotation);
             float speed = Body.linearVelocity.magnitude;
@@ -2706,15 +2824,16 @@ namespace TestTrailer
                 return "the trailer was destroyed";
             if (_stepFailure != null)
                 return _stepFailure;
-            if (_stepsTotal == 0 && _clock.Elapsed.TotalSeconds > FirstStepSeconds)
-                return $"Fusion's physics step never called the wheels in {FirstStepSeconds} s (OnBeforeSimulate silent)";
+            if (FirstStep.Silent(_stepsTotal, _clock.Elapsed.TotalSeconds - _builtAt, Time.frameCount - _builtFrame))
+                return $"Fusion's physics step never called the wheels in {FirstStep.Seconds} s and {FirstStep.Frames} frames after its build (OnBeforeSimulate silent)";
             park = true;
             if (!Car.Alive || _carBody == null)
                 return "the car is gone";
             if (_overload >= OverloadSeconds)
                 return $"the hitch force stayed over {OverloadTimes} times the trailer's weight ({OverloadTimes * Preset.Mass * _gravity / 1000f:0.0} kN) for {OverloadSeconds} s";
-            if (_noGround >= NoGroundSeconds)
-                return $"no wheel on the ground for {NoGroundSeconds} s";
+            // spec 32: only falling – sitting on its belly on a rock it stays on the car
+            if (Stranded.Falling(_noGround, Body.linearVelocity.y))
+                return $"no wheel on the ground for {NoGroundSeconds} s, falling ({-Body.linearVelocity.y:0.0} m/s down)";
             var car = Q(_carRoot.rotation);
             var trailer = Q(_go.transform.rotation);
             float yaw = Math.Abs(Yaw(car, trailer));
@@ -2739,18 +2858,56 @@ namespace TestTrailer
                 return "the trailer was destroyed";
             if (_stepFailure != null)
                 return _stepFailure;
-            if (_stepsTotal == 0 && _clock.Elapsed.TotalSeconds > FirstStepSeconds)
-                return $"Fusion's physics step never called the wheels in {FirstStepSeconds} s (OnBeforeSimulate silent)";
+            if (FirstStep.Silent(_stepsTotal, _clock.Elapsed.TotalSeconds - _builtAt, Time.frameCount - _builtFrame))
+                return $"Fusion's physics step never called the wheels in {FirstStep.Seconds} s and {FirstStep.Frames} frames after its build (OnBeforeSimulate silent)";
             if (_held)
+            {
+                _guardSet = false;
                 return null;
+            }
+            // spec 35: a jump of more than 50 m from one frame to the next is a physics fault, not a fall (16:05:21 on
+            // 3 December: 5183 m in 55 ms as a winch hooked it) – back where it last stood settled, held until the ground
+            // answers; never taken away for it
+            var now3 = N(Body.position);
+            if (_guardSet && JumpGuard.Jumped(N3.Distance(now3, _guardPos)) && SettledAt > double.NegativeInfinity)
+            {
+                var v = Body.linearVelocity;
+                var back = _settledBase - N3.Transform(new N3(0f, Layout.Ground, 0f), _settledRot);
+                MelonLogger.Warning($"Test Trailer: the parked trailer jumped {N3.Distance(now3, _guardPos):0.0} m in one frame (from {Measure.F(_guardPos)} to {Measure.F(now3)}, " +
+                                    $"{v.magnitude:0} m/s, spin {Body.angularVelocity.magnitude:0.0} rad/s{(OnRope ? ", a rope on it" : "")}): a physics fault – put back where it stood settled " +
+                                    $"{Now - SettledAt:0} s ago at {Measure.F(back)}, held until the ground answers");
+                Body.isKinematic = true;
+                _held = true;
+                _heldWhy = "put back after a jump";
+                Body.position = U(back);
+                Body.rotation = U(_settledRot);
+                _go.transform.SetPositionAndRotation(U(back), U(_settledRot));
+                _lastGroundY = back.Y;
+                _noGround = 0f;
+                if (_jockey != null)
+                    _jockey.Armed = false;
+                _guardSet = false;
+                return null;
+            }
+            _guardPos = now3;
+            _guardSet = true;
             float tilt = Tilt(Q(Body.rotation));
             if (tilt > MaxTilt)
-                return $"the parked trailer turned over ({tilt:0}° off upright)";
+            {
+                // spec 24 and 32: put back on its wheels on a free place; none – it stays lying, tried again later
+                if (!_uprightTries.Due(_clock.Elapsed.TotalSeconds))
+                    return null;
+                string righted = Upright(tilt);
+                _lastGroundY = Body.position.y;
+                _noGround = 0f;
+                MelonLogger.Msg($"Test Trailer: the parked trailer turned over{righted}");
+                return null;
+            }
             float y = Body.position.y;
             if (y < _lastGroundY - MaxDrop)
                 return $"the parked trailer fell through the ground ({_lastGroundY - y:0.0} m below where it last stood)";
-            if (_noGround >= NoGroundSeconds)
-                return $"no wheel of the parked trailer on the ground for {NoGroundSeconds} s while it moved";
+            if (Stranded.Falling(_noGround, Body.linearVelocity.y))
+                return $"no wheel of the parked trailer on the ground for {NoGroundSeconds} s, falling ({-Body.linearVelocity.y:0.0} m/s down)";
             return null;
         }
 
@@ -2759,6 +2916,8 @@ namespace TestTrailer
         // nothing overlaps
         public void Park(string why)
         {
+            // spec 24: the towing car's Rear point back on the car at once
+            WinchRear.Back(this, "parked: " + why);
             if (!_parked)
             {
                 FreeJoint();
@@ -2786,12 +2945,15 @@ namespace TestTrailer
                 // it wakes on its own with the first force
             }
             _carIgnorePending = _ignoredColliders.Count > 0;
+            _parkedAt = _clock.Elapsed.TotalSeconds;
             _noGround = 0f;
             _still = 0f;
             _lastGroundY = Body.position.y;
             var position = N(Body.position);
             rotation = Q(Body.rotation);
             bool armed = !_held && _jockey != null && _jockey.Arm(this, position, rotation);
+            if (armed)
+                _jockeyArmedAt = position;
             LastCoupling = position;
             LastRotation = rotation;
             JockeyVisuals();
@@ -2810,27 +2972,44 @@ namespace TestTrailer
             float heading = ahead.LengthSquared() > 1e-6f ? (float)Math.Atan2(ahead.X, ahead.Z) : 0f;
             var upright = NQ.CreateFromAxisAngle(Up, heading);
             var position = N(Body.position);
-            // spec 16: on the qualified ground near where it lay (the ground from above, as at loading), then out of anything
-            // it would stand in (up to 2 m aside); 0.0.12 put it back at its own height and left it in a rock for good
-            NQ turned;
-            N3 at;
-            string placedHow;
-            if (FromAbove(position, upright, out var found, out var foundRot, out string aboveHow, true))
+            // spec 16 and 24: a free place near where it lay – where it lay, then 0.5 … 2 m to its right, left, back and front
+            // (Pure/FreePlace), the first where the ground from above answers under every wheel and nothing (bodies, cars –
+            // the towing one too – static colliders) is in the way; none: it stays lying, tried again later (spec 32).
+            // 0.0.21 put it back at its own height with no ground loaded under a wheel, beside a car, and it turned over again.
+            var flatRight = N3.Transform(Right, upright);
+            var flatAhead = N3.Transform(Forward, upright);
+            var tries = FreePlace.Tries(flatRight, flatAhead);
+            N3 at = position;
+            NQ turned = upright;
+            string aboveWhy = null, blocker = null;
+            int found = FreePlace.First(tries, t =>
             {
-                at = found;
-                turned = foundRot;
-                bool free = FreeSpot(ref at, turned, out string moved);
-                placedHow = $"on the ground found from above ({aboveHow}){(free ? moved : $"; no free place within 2 m ({moved} in the way)")}";
-            }
-            else
+                if (!FromAbove(position + t, upright, out var a, out var r, out string how, true))
+                {
+                    aboveWhy ??= how;
+                    return false;
+                }
+                if (!Room(r, a, out string b, true))
+                {
+                    blocker ??= b;
+                    return false;
+                }
+                at = a;
+                turned = r;
+                return true;
+            });
+            double clock = _clock.Elapsed.TotalSeconds;
+            if (found < 0)
             {
-                float y = position.Y;
-                if (Below(position + new N3(0f, 3f, 0f), new N3(0f, -1f, 0f), 8f, out float distance))
-                    y = position.Y + 3f - distance - Layout.Ground + 0.05f;
-                at = new N3(position.X, y, position.Z);
-                turned = upright;
-                placedHow = $"at its own height ({aboveHow ?? "no ground from above"})";
+                // spec 32: it stays lying (0.0.28 took it away with its line), tried again in 5 s, after three in a row in 60 s
+                _uprightTries.NoPlace(clock);
+                string place = $"no free place within 2 m to put it back on its wheels ({(blocker != null ? $"{blocker} in the way" : "")}{(blocker != null && aboveWhy != null ? "; " : "")}{(aboveWhy != null ? $"the ground: {aboveWhy}" : "")})";
+                return $"; it lay {tilt:0}° off upright: {place} – left lying, tried again in {_uprightTries.Next - clock:0} s (a winch on its points pulls it, Ctrl+T removes it)";
             }
+            _uprightTries.PutBack(clock);
+            var shift = tries[found];
+            string placedHow = shift == N3.Zero ? "on the ground found from above under every wheel"
+                : $"on the ground found from above under every wheel, {shift.Length():0.0} m aside to a free place{(blocker != null ? $" ({blocker} in the way where it lay)" : "")}";
             upright = turned;
             Body.isKinematic = true;
             _held = true;
@@ -2840,7 +3019,7 @@ namespace TestTrailer
             _go.transform.SetPositionAndRotation(U(at), U(upright));
             if (_jockey != null)
                 _jockey.Armed = false;
-            return $"; it lay {tilt:0}° off upright: put back on its wheels where it lay, its heading kept, {placedHow}; held until the ground answers";
+            return $"; it lay {tilt:0}° off upright: put back on its wheels, its heading kept, {placedHow}; held until the ground answers";
         }
 
         // Every frame while parked: let go once the ground under all its wheels answers (twice a second), the car's
@@ -2850,7 +3029,8 @@ namespace TestTrailer
             double now = _clock.Elapsed.TotalSeconds;
             Standing(true);
             Settle();
-            StandsFrame(true);
+            // 0.0.26: on a rope the stands stay up (they held it by 3.9 kN each and went down again at every pause)
+            StandsFrame(!OnRope);
             if (_held && now >= _nextGroundLook)
             {
                 _nextGroundLook = now + 0.5;
@@ -2869,7 +3049,11 @@ namespace TestTrailer
                     var position = N(Body.position);
                     // the fall, if the ground is lower than its wheels, measured from that ground
                     _lastGroundY = Math.Min(position.Y, lowest - Layout.Ground);
-                    bool armed = _jockey != null && _jockey.Arm(this, position, Q(Body.rotation));
+                    // spec 34: put back on its wheels – the leg set to its stance (the coupling at the ball's height)
+                    bool level = _heldWhy == "put back on its wheels" || _heldWhy == "put back after a jump";
+                    bool armed = _jockey != null && (level ? _jockey.Stance(this, position, Q(Body.rotation), Layout.Ground) : _jockey.Arm(this, position, Q(Body.rotation)));
+                    if (armed)
+                        _jockeyArmedAt = position;
                     MelonLogger.Msg($"Test Trailer: let go: the ground under all its wheels answers ({_heldWhy ?? "held"}; the lowest {position.Y - Layout.Ground - lowest:0.00} m under where its wheels stand); " +
                                     (armed ? $"jockey wheel on '{GroundName(_jockey.GroundId)}', {_jockey.Rest:0.00} m under its clamp" : "the jockey wheel finds no ground: the coupling rests on the drawbar"));
                     _heldWhy = null;
@@ -3352,56 +3536,37 @@ namespace TestTrailer
             if (_reverseBlocked)
             {
                 _reverseBlocked = false;
-                MelonLogger.Msg($"Test Trailer: brake: the reverse latch holds it off (the trailer pushes {_push / 1000f:0.00} kN, the car in reverse: {_gearHow})");
+                MelonLogger.Msg($"Test Trailer: brake: the reverse latch holds it off (the trailer pushes {_brake.Push / 1000f:0.00} kN, the car in reverse: {_gearHow})");
             }
             if (now < _nextTelemetry)
                 return;
             _nextTelemetry = now + 1.0;
-            string brakeLine = $"; brake: push {Math.Max(0f, _push) / 1000f:0.00} kN (this second's largest {Math.Max(0f, _pushMax) / 1000f:0.00}), " +
-                               $"braking {(_brakeAllSteps > 0 ? _brakeSum / _brakeAllSteps : 0.0) / 1000.0:0.00} kN ({_brakeSteps} of {_brakeAllSteps} steps)" +
-                               (_reverseLatch ? ", reverse latch" : "") +
-                               $"; wheels in the air {_airSteps} of {_airAllSteps} steps, at the bump stop {_stopSteps}" +
-                               (_tracks != null ? $"; tracks: {_tracks.Pressing} wheels pressing" : "");
-            _airSteps = _airAllSteps = _stopSteps = 0;
-            _brakeSum = 0.0;
-            _brakeSteps = _brakeAllSteps = 0;
-            _pushMax = 0f;
+            // spec 26 and 27: a line every 5 s while anything moves, every 30 s standing still; the counts and the largest
+            // values cover the whole time since the last line, the session's «Largest» still every second
+            int airSecond = _airSteps - _airAt, stopSecond = _stopSteps - _stopAt, rollSecond = _rollStopSteps - _rollStopAt;
+            int secondSteps = (int)(_stepsTotal - _stepsTotalAt);
+            _airAt = _airSteps;
+            _stopAt = _stopSteps;
+            _rollStopAt = _rollStopSteps;
+            _stepsTotalAt = _stepsTotal;
+            bool quiet = TelemetryGate.Quiet(_carBody.linearVelocity.magnitude, Body.linearVelocity.magnitude, airSecond, stopSecond, rollSecond);
+            double covered = double.IsInfinity(_telemetryWritten) ? 1.0 : now - _telemetryWritten;
+            bool write = TelemetryGate.Write(quiet, _telemetryQuiet, covered);
+            string standing = quiet && !_telemetryQuiet ? $"; standing still: the next lines every {TelemetryGate.StillEvery:0} s until it moves" : "";
+            _telemetryQuiet = quiet;
             var car = Q(_carRoot.rotation);
             var trailer = Q(_go.transform.rotation);
             float carSpeed = _carBody.linearVelocity.magnitude, trailerSpeed = Body.linearVelocity.magnitude;
             float yaw = Yaw(car, trailer), trailerRoll = Roll(trailer), carRoll = Roll(car), carPitch = Pitch(car);
             bool read = Force(out var force);
             float kn = (float)Math.Sqrt(force.x * force.x + force.y * force.y + force.z * force.z) / 1000f, verticalKg = force.y / _gravity;
-            // The hitch force's spread over the second's steps, and its largest jump from one step to the next
+            // The hitch force's spread over the steps since the last line, and its largest jump from one step to the next
             double mean = _forceN > 0 ? _forceSum / _forceN : 0.0;
             float spread = _forceN > 1 ? (float)Math.Sqrt(Math.Max(0.0, _forceSq / _forceN - mean * mean)) / 1000f : 0f;
             float jump = (float)_forceJump / 1000f;
-            _forceSum = _forceSq = _forceJump = 0.0;
-            _forceN = 0;
             int steps = _steps;
             double stepMs = steps > 0 ? _stepTicks * 1000.0 / Stopwatch.Frequency / steps : 0.0;
             double maxMs = _stepMaxTicks * 1000.0 / Stopwatch.Frequency;
-            _steps = 0;
-            _stepTicks = 0;
-            _stepMaxTicks = 0;
-            var wheels = new StringBuilder();
-            foreach (var wheel in _wheels)
-                wheels.Append($"; {wheel.Name} ").Append(wheel.Grounded
-                    ? $"{GroundName(wheel.GroundId)} {wheel.Compression * 100f:0.0} cm{(wheel.AtBumpStop ? " AT BUMP STOP" : "")} {wheel.Force:0} N, {wheel.Surface} grip {wheel.Grip:0.00} μ {(wheel.Sliding ? wheel.SlideMu : wheel.PeakMu):0.00} " +
-                      $"{(wheel.Sliding ? "sliding" : "sticking")} {wheel.Offset * 100f:+0.0;-0.0;0.0} cm, slip {wheel.LateralSlip:+0.00;-0.00;0.00} m/s"
-                    : "air");
-            MelonLogger.Msg($"Test Trailer telemetry: {Preset.Name}, car {carSpeed * 3.6f:0.0} km/h, trailer {trailerSpeed * 3.6f:0.0} km/h, angle {yaw:+0.0;-0.0;0.0}°, " +
-                            $"trailer roll {trailerRoll:+0.0;-0.0;0.0}°, car roll {carRoll:+0.0;-0.0;0.0}° pitch {carPitch:+0.0;-0.0;0.0}°, " +
-                            $"hitch {(read ? $"{kn:0.00} kN (vertical {verticalKg:0} kg), spread {spread:0.00} kN, largest step-to-step {jump:0.00} kN" : "unread")}" +
-                            $"; joint yaw {_jointYaw:+0.0;-0.0;0.0}° pitch {_jointPitch:+0.0;-0.0;0.0}° roll {_jointRoll:+0.0;-0.0;0.0}° to the car " +
-                            $"(this second's largest pitch {_jointPitchMax:0.0}°, roll {_jointRollMax:0.0}°; pitch limit ±{PitchLimit:0}°)" +
-                            $"{(_rollStopSteps > 0 ? $"; roll stop {_rollTorqueMax:0} N·m at most, {_rollStopSteps} steps" : "")}" +
-                            $"{wheels}; {steps} steps, {stepMs:0.000} ms a step (at most {maxMs:0.000})" +
-                            (_carLamps != null ? $"; {_carLamps.Levels()}" : "") + brakeLine);
-            _jointPitchMax = 0f;
-            _jointRollMax = 0f;
-            _rollTorqueMax = 0f;
-            _rollStopSteps = 0;
             _max.CarSpeed = Math.Max(_max.CarSpeed, carSpeed);
             _max.TrailerSpeed = Math.Max(_max.TrailerSpeed, trailerSpeed);
             _max.Yaw = Math.Max(_max.Yaw, Math.Abs(yaw));
@@ -3412,7 +3577,44 @@ namespace TestTrailer
             _max.Spread = Math.Max(_max.Spread, spread);
             _max.StepMs = Math.Max(_max.StepMs, (float)maxMs);
             if (now > 1.5)
-                _max.MinSteps = Math.Min(_max.MinSteps, steps);
+                _max.MinSteps = Math.Min(_max.MinSteps, secondSteps);
+            if (!write)
+                return;
+            _telemetryWritten = now;
+            string brakeLine = $"; brake: push {Math.Max(0f, _brake.Push) / 1000f:0.00} kN (the largest since the last line {Math.Max(0f, _brake.PushMax) / 1000f:0.00}), " +
+                               $"braking {(_brakeAllSteps > 0 ? _brakeSum / _brakeAllSteps : 0.0) / 1000.0:0.00} kN ({_brakeSteps} of {_brakeAllSteps} steps)" +
+                               (_reverseLatch ? ", reverse latch" : "") +
+                               $"; wheels in the air {_airSteps} of {_airAllSteps} steps, at the bump stop {_stopSteps}" +
+                               (_tracks != null ? $"; tracks: {_tracks.Pressing} wheels pressing" : "");
+            var wheels = new StringBuilder();
+            foreach (var wheel in _wheels)
+                wheels.Append($"; {wheel.Name} ").Append(wheel.Grounded
+                    ? $"{GroundName(wheel.GroundId)} {wheel.Compression * 100f:0.0} cm{(wheel.AtBumpStop ? " AT BUMP STOP" : "")} {wheel.Force:0} N, {wheel.Surface} grip {wheel.Grip:0.00} μ {(wheel.Sliding ? wheel.SlideMu : wheel.PeakMu):0.00} " +
+                      $"{(wheel.Sliding ? "sliding" : "sticking")} {wheel.Offset * 100f:+0.0;-0.0;0.0} cm, slip {wheel.LateralSlip:+0.00;-0.00;0.00} m/s"
+                    : "air");
+            MelonLogger.Msg($"Test Trailer telemetry: {Preset.Name}, car {carSpeed * 3.6f:0.0} km/h, trailer {trailerSpeed * 3.6f:0.0} km/h, angle {yaw:+0.0;-0.0;0.0}°, " +
+                            $"trailer roll {trailerRoll:+0.0;-0.0;0.0}°, car roll {carRoll:+0.0;-0.0;0.0}° pitch {carPitch:+0.0;-0.0;0.0}°, " +
+                            $"hitch {(read ? $"{kn:0.00} kN (vertical {verticalKg:0} kg), spread {spread:0.00} kN, largest step-to-step {jump:0.00} kN" : "unread")}" +
+                            $"; joint yaw {_jointYaw:+0.0;-0.0;0.0}° pitch {_jointPitch:+0.0;-0.0;0.0}° roll {_jointRoll:+0.0;-0.0;0.0}° to the car " +
+                            $"(the largest since the last line pitch {_jointPitchMax:0.0}°, roll {_jointRollMax:0.0}°; pitch limit ±{PitchLimit:0}°)" +
+                            $"{(_rollStopSteps > 0 ? $"; roll stop {_rollTorqueMax:0} N·m at most, {_rollStopSteps} steps" : "")}" +
+                            $"{wheels}; {steps} steps, {stepMs:0.000} ms a step (at most {maxMs:0.000})" +
+                            (_carLamps != null ? $"; {_carLamps.Levels()}" : "") + brakeLine + standing +
+                            $"; this line covers {covered:0} s");
+            _airSteps = _airAllSteps = _stopSteps = 0;
+            _airAt = _stopAt = _rollStopAt = 0;
+            _brakeSum = 0.0;
+            _brakeSteps = _brakeAllSteps = 0;
+            _brake.PushMax = 0f;
+            _forceSum = _forceSq = _forceJump = 0.0;
+            _forceN = 0;
+            _steps = 0;
+            _stepTicks = 0;
+            _stepMaxTicks = 0;
+            _jointPitchMax = 0f;
+            _jointRollMax = 0f;
+            _rollTorqueMax = 0f;
+            _rollStopSteps = 0;
         }
 
         private bool _telemetryTold;
@@ -3828,6 +4030,16 @@ namespace TestTrailer
 
         public void Destroy()
         {
+            TrailerHooks.Remove(_hooks);
+            _hooks = null;
+            try
+            {
+                WinchRear.Back(this, "the trailer taken away");
+            }
+            catch (Exception e)
+            {
+                MelonLogger.Warning($"Test Trailer: winch: the car's rear point not put back ({e.Message})");
+            }
             // First of all out of the physics, the body and the joint together (Object.Destroy waits for the end of the
             // frame; a Fusion tick before it must not see a kinematic body still on the car's hitch, nor a size switch
             // this frame find this box in its way)

@@ -357,9 +357,28 @@ namespace TestTrailer
                     return;
                 _nextScan = clock + 1.0;
                 _sibling = null;
+                // spec 26: a cabin's icon first (the map's own list, MapView.mapIcons, not a point of interest) – the
+                // point-of-interest icons keep one size whatever the zoom (0.0.22: world scale 1 at every zoom), the cabins'
+                // follow it
                 try
                 {
-                    var table = _view.POIMapIconsByPOI;
+                    var list = _view.mapIcons;
+                    if (list != null)
+                        for (int i = 0; i < list.Count && _sibling == null; i++)
+                        {
+                            var icon = list[i];
+                            if (icon != null && icon.gameObject.activeInHierarchy && icon.GetComponent<PointOfInterestMapIcon>() == null &&
+                                icon.transform.Pointer != _icon.transform.Pointer && !Selected(icon))
+                                _sibling = icon.transform;
+                        }
+                }
+                catch (Exception)
+                {
+                    // the list unread: a point of interest's icon, then the icons beside ours
+                }
+                try
+                {
+                    var table = _sibling != null ? null : _view.POIMapIconsByPOI;
                     if (table != null)
                         foreach (var entry in table)
                         {
@@ -388,7 +407,7 @@ namespace TestTrailer
                 {
                     _zoomTold = true;
                     bool beside = _sibling.parent != null && _sibling.parent.Pointer == parent.Pointer;
-                    MelonLogger.Msg($"Test Trailer: map icon: as big on the screen as the game's {(_sibling.GetComponent<PointOfInterestMapIcon>() != null ? "point-of-interest " : "")}icon '{_sibling.name}' " +
+                    MelonLogger.Msg($"Test Trailer: map icon: as big on the screen as the game's {(_sibling.GetComponent<PointOfInterestMapIcon>() != null ? "point-of-interest " : "cabin's (MapView.mapIcons) ")}icon '{_sibling.name}' " +
                                     $"({(beside ? "beside ours" : $"under '{(_sibling.parent != null ? _sibling.parent.name : "?")}'")}): its world scale {_sibling.lossyScale.x:0.###}, our layer's {parent.lossyScale.x:0.###}, set every frame");
                 }
             }
@@ -398,7 +417,143 @@ namespace TestTrailer
             var layer = parent.lossyScale;
             if (Math.Abs(layer.x) < 1e-6f || Math.Abs(layer.y) < 1e-6f || Math.Abs(layer.z) < 1e-6f)
                 return;
-            _icon.transform.localScale = new Vector3(want.x / layer.x, want.y / layer.y, want.z / layer.z);
+            SizeUp(parent);
+            float f = _sizeFactor;
+            _icon.transform.localScale = new Vector3(f * want.x / layer.x, f * want.y / layer.y, f * want.z / layer.z);
+            ZoomProbe(parent);
+        }
+
+        // Spec 40: ours as big on the screen as the game's icons – a game icon's round background (or its picture, where
+        // it shows none) against ours, measured once a second until a game icon with a background is found, then kept
+        private static float _sizeFactor = 1f;
+        private static bool _sizeByBackground, _sizeTold, _sizeBroken;
+        private static double _nextSize;
+        private static readonly Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector3> Corners = new(4);
+
+        private static void SizeUp(Transform parent)
+        {
+            if (_sizeByBackground || _sizeBroken || _mapIcon == null)
+                return;
+            double clock = Time.unscaledTimeAsDouble;
+            if (clock < _nextSize)
+                return;
+            _nextSize = clock + 1.0;
+            try
+            {
+                float ourBack = Width(_mapIcon.backgroundImage), ourPicture = Width(_mapIcon.iconImage);
+                MapIcon withBack = null, withPicture = null;
+                float theirBack = 0f, theirPicture = 0f;
+                void Look(MapIcon icon)
+                {
+                    if (withBack != null || icon == null || icon.Pointer == _mapIcon.Pointer || !icon.gameObject.activeInHierarchy || Selected(icon))
+                        return;
+                    float back = Width(icon.backgroundImage);
+                    if (back > 0f)
+                    {
+                        withBack = icon;
+                        theirBack = back;
+                        return;
+                    }
+                    if (withPicture == null)
+                    {
+                        float picture = Width(icon.iconImage);
+                        if (picture > 0f)
+                        {
+                            withPicture = icon;
+                            theirPicture = picture;
+                        }
+                    }
+                }
+                var list = _view.mapIcons;
+                if (list != null)
+                    for (int i = 0; i < list.Count && withBack == null; i++)
+                        Look(list[i]);
+                var table = _view.POIMapIconsByPOI;
+                if (table != null && withBack == null)
+                    foreach (var entry in table)
+                    {
+                        Look(entry.Value);
+                        if (withBack != null)
+                            break;
+                    }
+                for (int i = 0; withBack == null && i < parent.childCount; i++)
+                {
+                    var child = parent.GetChild(i);
+                    if (child != null)
+                        Look(child.GetComponent<MapIcon>());
+                }
+                float ourScale = _icon.transform.lossyScale.x;
+                if (withBack != null && ourBack > 0f)
+                {
+                    _sizeFactor = MapSize.Factor(theirBack, withBack.transform.lossyScale.x, ourBack, ourScale);
+                    _sizeByBackground = true;
+                    TellSize($"the round background of the game's icon '{withBack.name}' ({theirBack:0} px on the screen at world scale {withBack.transform.lossyScale.x:0.###}) against ours ({ourBack:0} px at {ourScale:0.###})");
+                }
+                else if (withPicture != null && ourPicture > 0f)
+                {
+                    _sizeFactor = MapSize.Factor(theirPicture, withPicture.transform.lossyScale.x, ourPicture, ourScale);
+                    TellSize($"the picture of the game's icon '{withPicture.name}' ({theirPicture:0} px at world scale {withPicture.transform.lossyScale.x:0.###}; no game icon with a round background shown yet) against ours ({ourPicture:0} px at {ourScale:0.###})");
+                }
+            }
+            catch (Exception e)
+            {
+                _sizeBroken = true;
+                MelonLogger.Msg($"Test Trailer: map icon: the game's icons not measured ({e.GetType().Name}: {e.Message}): ours stays at the prefab's size");
+            }
+        }
+
+        private static void TellSize(string how)
+        {
+            if (_sizeTold && !_sizeByBackground)
+                return;
+            _sizeTold = true;
+            MelonLogger.Msg($"Test Trailer: map icon: sized as the game's: {how} – ours × {_sizeFactor:0.###}");
+        }
+
+        // The width on the screen of a picture that shows, else 0
+        private static float Width(UnityEngine.UI.Image image)
+        {
+            if (image == null || !image.enabled || !image.gameObject.activeInHierarchy || image.color.a < 0.05f)
+                return 0f;
+            image.rectTransform.GetWorldCorners(Corners);
+            return Vector3.Distance(Corners[0], Corners[3]);
+        }
+
+        // spec 26: at most 8 lines a session, each when the map's zoom has changed by a quarter since the last: the zoom,
+        // the icon ours follows and a point of interest's icon, their world scales and ours
+        private static float _probedZoom = float.NaN;
+        private static int _zoomProbes;
+
+        private static void ZoomProbe(Transform parent)
+        {
+            if (_zoomProbes >= 8)
+                return;
+            try
+            {
+                var manager = MapManager.Instance;
+                if (manager == null)
+                    return;
+                float zoom = manager.MapCurrentZoom;
+                if (!float.IsNaN(_probedZoom) && Math.Abs(zoom - _probedZoom) < 0.25f * Math.Max(Math.Abs(_probedZoom), 1e-3f))
+                    return;
+                _probedZoom = zoom;
+                _zoomProbes++;
+                string poi = "none";
+                var table = _view.POIMapIconsByPOI;
+                if (table != null)
+                    foreach (var entry in table)
+                        if (entry.Value != null && entry.Value.gameObject.activeInHierarchy)
+                        {
+                            poi = $"'{entry.Value.name}' {entry.Value.transform.lossyScale.x:0.###}";
+                            break;
+                        }
+                MelonLogger.Msg($"Test Trailer: map icon: zoom {zoom:0.###}: ours follows '{_sibling.name}' (world scale {_sibling.lossyScale.x:0.###}{(_sibling.GetComponent<PointOfInterestMapIcon>() != null ? ", a point of interest" : "")}), " +
+                                $"a point of interest {poi}; ours {_icon.transform.lossyScale.x:0.###} on a layer of {parent.lossyScale.x:0.###}");
+            }
+            catch (Exception)
+            {
+                _zoomProbes = 8;
+            }
         }
 
         private static bool Selected(MapIcon icon)

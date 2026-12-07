@@ -35,6 +35,9 @@ namespace TestTrailer
         public int Triangles;
         public byte[] AoPng;
 
+        // The OTHM version this build reads (tools/bake_model.py writes it; tools/check.py compares Models/*.bin with it)
+        public const int Version = 5;
+
         private static readonly Dictionary<string, TrailerModel> Cache = new();
         private static readonly Dictionary<string, string> Failures = new();
 
@@ -57,8 +60,8 @@ namespace TestTrailer
                 if (Encoding.ASCII.GetString(reader.ReadBytes(4)) != "OTHM")
                     throw new InvalidDataException("not a baked model (no OTHM header)");
                 int version = reader.ReadInt32();
-                if (version != 5)
-                    throw new InvalidDataException($"version {version}, this build reads 5");
+                if (version != Version)
+                    throw new InvalidDataException($"version {version}, this build reads {Version}");
                 model = new TrailerModel(name)
                 {
                     Length = reader.ReadSingle(), Width = reader.ReadSingle(), Height = reader.ReadSingle(),

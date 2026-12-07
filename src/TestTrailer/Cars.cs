@@ -62,6 +62,9 @@ namespace TestTrailer
                 All.RemoveAll(car => !car.Alive);
         }
 
+        // Every car tracked now (the winch probe looks at their winches)
+        public static IReadOnlyList<Car> Every => All;
+
         // Whether any car is spawned (none in the menus and while loading)
         public static bool Any => All.Count > 0;
 

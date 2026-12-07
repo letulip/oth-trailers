@@ -252,7 +252,7 @@ namespace TestTrailer
                 return;
             }
             float speed = car.Speed(out _);
-            bool ready = reach.Across <= Keeper.HitchAcross && reach.Height <= Keeper.HitchHeight && Math.Abs(reach.Yaw) <= Keeper.HitchYaw &&
+            bool ready = reach.Across <= Keeper.HitchAcross && reach.Height <= own.HitchHeightLimit && Math.Abs(reach.Yaw) <= Keeper.HitchYaw &&
                          !float.IsNaN(speed) && speed < Keeper.HitchSpeed;
             if (ready && !_hinted)
             {
@@ -261,7 +261,7 @@ namespace TestTrailer
                                 $"{reach.Height:0.00} m in height – «{Mod.Key.Value} – hitch» (the host checks again on T)");
                 Look.Say($"{Mod.Key.Value} – hitch");
             }
-            else if (!ready && (reach.Across > 2f * Keeper.HitchAcross || reach.Height > 2f * Keeper.HitchHeight))
+            else if (!ready && (reach.Across > 2f * Keeper.HitchAcross || reach.Height > 2f * own.HitchHeightLimit))
                 _hinted = false;
         }
     }
@@ -278,7 +278,9 @@ namespace TestTrailer
         private static Rigidbody _body;
         private static IntPtr _bodyPointer;
         private static N3 _pos, _vel, _acc;
-        private static int _tick = int.MinValue, _count, _frames;
+        private static int _tick = int.MinValue, _count, _frames, _countAt;
+        private static double _written = double.NegativeInfinity;
+        private static bool _quiet;
         private static float _largest;
         private static double _next;
         private static bool _broken;
@@ -336,11 +338,26 @@ namespace TestTrailer
                 if (now < _next)
                     return;
                 _next = now + 1.0;
-                if (vel.Length() > Moving || towing != null)
-                    MelonLogger.Msg($"Test Trailer: guest: {(towing != null ? $"towing {towing} behind '{car.Name}'" : $"'{car.Name}'")} ({vel.Length() * 3.6f:0.0} km/h); " +
-                                    $"own car corrected {_count} times{(towing != null ? "" : " (not towing)")} this second in {_frames} frames with one or two new ticks " +
-                                    $"(its body more than {Off * 100f:0} cm off the path its velocity and acceleration gave; the largest {_largest:0.00} m)");
-                _count = _frames = 0;
+                if (!(vel.Length() > Moving || towing != null))
+                {
+                    _count = _frames = 0;
+                    _largest = 0f;
+                    _written = double.NegativeInfinity;
+                    return;
+                }
+                // spec 27: every 5 s moving, every 30 s standing, the counts over the time since the line before
+                bool quiet = vel.Length() < TelemetryGate.StillSpeed && _count == _countAt;
+                _countAt = _count;
+                double covered = double.IsInfinity(_written) ? 1.0 : now - _written;
+                bool write = TelemetryGate.Write(quiet, _quiet, covered);
+                _quiet = quiet;
+                if (!write)
+                    return;
+                _written = now;
+                MelonLogger.Msg($"Test Trailer: guest: {(towing != null ? $"towing {towing} behind '{car.Name}'" : $"'{car.Name}'")} ({vel.Length() * 3.6f:0.0} km/h); " +
+                                $"own car corrected {_count} times{(towing != null ? "" : " (not towing)")} in the last {covered:0} s in {_frames} frames with one or two new ticks " +
+                                $"(its body more than {Off * 100f:0} cm off the path its velocity and acceleration gave; the largest {_largest:0.00} m)");
+                _count = _frames = _countAt = 0;
                 _largest = 0f;
             }
             catch (Exception e)
