@@ -6,8 +6,9 @@ using UnityEngine.InputSystem;
 namespace TestTrailer
 {
     // The keys while driving – only when the game's driving controls are on, so not in its menus, on the map or in photo
-    // mode: N hitches or unhitches the test trailer (or moves it to this player's current car), Shift+N picks the next
-    // size, F11 writes the probe again (names from the preferences); hitching and the probe only with the car standing
+    // mode (the game binds T only in its UI map, UI/ModsSort): T puts a trailer behind the car, unhitches and parks it,
+    // or hitches a parked one at the car's hitch; Shift+T the next size; Ctrl+T removes it (asked twice); F11 writes
+    // the probe again (names from the preferences)
     internal static class Keys
     {
         private static readonly Slot TrailerKey = new(), ProbeKey = new();
@@ -24,7 +25,9 @@ namespace TestTrailer
                 Probe.OnDemand();
             if (TrailerKey.Pressed(keyboard, Mod.Key.Value))
             {
-                if (keyboard.shiftKey.isPressed)
+                if (keyboard.ctrlKey.isPressed)
+                    Trailer.RemoveKey();
+                else if (keyboard.shiftKey.isPressed)
                     Trailer.NextSize();
                 else
                     Trailer.Toggle();
@@ -40,7 +43,7 @@ namespace TestTrailer
             return driving != null && driving.enabled;
         }
 
-        // A key named in the preferences (like N, F11, Numpad5), parsed when the name changes
+        // A key named in the preferences (like T, F11, Numpad5), parsed when the name changes
         private sealed class Slot
         {
             private string _name;
@@ -56,7 +59,7 @@ namespace TestTrailer
                     else if (!Enum.TryParse(name.Trim(), true, out _key) || _key == Key.None)
                     {
                         _key = Key.None;
-                        MelonLogger.Warning($"Test Trailer: no key called '{name}' (names like N, F11, Numpad5)");
+                        MelonLogger.Warning($"Test Trailer: no key called '{name}' (names like T, F11, Numpad5)");
                     }
                 }
                 return _key != Key.None && keyboard[_key].wasPressedThisFrame;

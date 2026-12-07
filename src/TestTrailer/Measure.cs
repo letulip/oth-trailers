@@ -178,8 +178,10 @@ namespace TestTrailer
             if (rear != null)
             {
                 hitch.HasRear = true;
-                hitch.RearWorld = N(rear.position);
-                hitch.Rear = ToCar(root, rear.position);
+                // the car's own point, never where spec 23 moved it while a trailer is hitched
+                var at = WinchRear.OriginalOf(rear, out var own) && rear.parent != null ? rear.parent.TransformPoint(own) : rear.position;
+                hitch.RearWorld = N(at);
+                hitch.Rear = ToCar(root, at);
             }
             var cosmetic = CosmeticParts(root);
             var towBar = cosmetic != null ? cosmetic.Find(TowBarPath) : null;

@@ -16,21 +16,38 @@ namespace TestTrailer
         // The spring's natural frequency (1.2 Hz, spec 10; the Mammoth's own is 1.1) with its rate scaled to the wheel's
         // load: the static compression is g / ω², about 17 cm, whatever the size. A travel too short for that sag gets
         // the spring that sags half of it.
-        public const float Omega = 7.54f, Padding = 0.15f;
-        private const float DampingK = 1.5f, RollingResistance = 0.015f, MinNormalUp = 0.45f;
-        // The stick point's spring: 3 Hz on the wheel's load, critically damped
-        private const float StickOmega = 2f * (float)Math.PI * 3f, StickZeta = 1f, Rebase = 1f;
+        public const float Omega = Gains.SpringOmegaMin, Padding = 0.15f;
+        private const float DampingK = Gains.DampingK, RollingResistance = 0.015f, MinNormalUp = 0.45f;
+        // The stick point's spring (spec 15): 3 Hz at most and ζ 1 at most, on the effective mass the body offers at the
+        // contact (SetStick: not the wheel's load – the body rolls and yaws, so a contact moves far more easily), and
+        // within what the explicit 50 Hz step keeps steady: ω·dt ≤ 0.5 and the damper's c·dt/m ≤ 0.5. 0.0.11's 3 Hz
+        // critically damped on the load jittered standing (c·dt/m about 1.5–2 on the real mass)
+        public const float StickOmega = Gains.StickOmega, StickZeta = Gains.StickZeta, StickOmegaDt = Gains.StickOmegaDt, StickDampDt = Gains.StickDampDt;
+        private const float Rebase = 1f;
         private const float SurfaceEvery = 0.25f;
         // The bump stop: a linear ramp from 0.04 to 0.10 m above the static height, its stiffness set from the wheel's
         // effective mass so ω·dt stays under 1 in the 50 Hz step, a compression-only damper at ζ 0.7, the compression
         // predicted one step ahead (a fast wheel does not skip the ramp), its impulse in a step limited to what stops the
         // wheel's mass plus its weight; spring, damper and bump together never past 8 × the wheel's weight
-        public const float BumpRise = 0.10f, BumpFrom = 0.04f, StartRoom = 0.03f, BumpOmegaDt = 0.9f, BumpZeta = 0.7f, MaxTimes = 8f;
+        public const float BumpRise = 0.10f, StartRoom = 0.03f, BumpOmegaDt = Gains.BumpOmegaDt, BumpZeta = Gains.BumpZeta, MaxTimes = 8f;
 
         public readonly string Name;
         public readonly N3 Mount;               // the hub at full compression, in the trailer's space
         public readonly float Radius, Width, Travel, Load, StaticCompression, SpringOmega;
-        private readonly float _shoulder, _shoulderRadius, _spring, _damper, _maxForce, _stick, _stickDamper, _weight;
+        // Where the bump stop's ramp starts over static (spec 25: later on a light wheel)
+        public readonly float BumpFrom;
+        // Spec 33: the anti-roll link's rate on this wheel (0 on a heavy one) and its push this step
+        public readonly float AntiRollRate;
+        public float AntiRollForce;
+        private readonly float _shoulder, _shoulderRadius, _spring, _maxForce, _weight;
+        // spec 20: the shock's two ways – rebound (extending) twice compression, as real ones, both within c·dt/m ≤ 0.5 on
+        // the wheel's effective vertical mass (SetBump)
+        private float _damper, _rebound;
+        public const float ReboundTimes = Gains.ReboundTimes, DampDt = Gains.DampDt, BumpRebound = 0.3f, BumpReboundSpeed = 0.1f;
+        private float _stick, _stickDamper, _stickAlong, _stickAlongDamper;
+        // braked (parked): the same on the mass shared with the other wheels and the jockey wheel
+        private float _parkStick, _parkStickDamper, _parkAlong, _parkAlongDamper;
+        public float LateralMass, AlongMass;
         // The bump stop's stiffness and damper, from the wheel's effective mass (SetBump, at hitching)
         public float EffectiveMass, BumpStiffness, BumpDamper, BumpOmegaDtActual;
 
@@ -58,9 +75,11 @@ namespace TestTrailer
             Name = name;
             Radius = radius;
             Width = width;
-            Travel = travel;
             Load = load;
-            SpringOmega = Math.Max(Omega, (float)Math.Sqrt(gravity / (travel * 0.5f)));
+            SpringOmega = Gains.SpringOmega(load);
+            Travel = Gains.Travel(travel, gravity, load);
+            BumpFrom = Gains.BumpFrom(load);
+            AntiRollRate = Gains.AntiRoll(load);
             StaticCompression = gravity / (SpringOmega * SpringOmega);
             Mount = hubAtRest + new N3(0f, Travel - StaticCompression, 0f);
             Extension = Travel - StaticCompression;
@@ -68,11 +87,34 @@ namespace TestTrailer
             _shoulderRadius = (float)Math.Sqrt(radius * radius - _shoulder * _shoulder);
             _spring = load * SpringOmega * SpringOmega;
             _damper = DampingK * load * SpringOmega;
+            _rebound = ReboundTimes * _damper;
             _maxForce = MaxTimes * load * gravity;
             _weight = load * gravity;
-            _stick = load * StickOmega * StickOmega;
-            _stickDamper = 2f * StickZeta * load * StickOmega;
+            // until SetStick: the load's, as before
+            _stick = _stickAlong = _parkStick = _parkAlong = load * StickOmega * StickOmega;
+            _stickDamper = _stickAlongDamper = _parkStickDamper = _parkAlongDamper = 2f * StickZeta * load * StickOmega;
         }
+
+        // The stick spring and damper on a mass, kept steady in the explicit step: ω = min(3 Hz, 0.5 / dt), ζ = min(1,
+        // 0.5 / (2 ω dt)), so k·dt²/m ≤ 0.25 and c·dt/m ≤ 0.5
+        public static (float k, float c, float omega, float zeta) StickGains(float mass, float dt) => Gains.Stick(mass, dt);
+
+        public void SetStick(float lateralMass, float alongMass, float dt)
+        {
+            LateralMass = lateralMass;
+            AlongMass = alongMass;
+            (_stick, _stickDamper, _, _) = StickGains(lateralMass, dt);
+            (_stickAlong, _stickAlongDamper, _, _) = StickGains(alongMass, dt);
+        }
+
+        public void SetParkedStick(float lateralMass, float alongMass, float dt)
+        {
+            (_parkStick, _parkStickDamper, _, _) = StickGains(lateralMass, dt);
+            (_parkAlong, _parkAlongDamper, _, _) = StickGains(alongMass, dt);
+        }
+
+        // The contact at rest, in the trailer's space
+        public N3 RestContact => Mount - new N3(0f, Travel - StaticCompression + Radius, 0f);
 
         public float Compression => Travel - Extension;
         // Above its static height, the wheel as drawn never goes past the bump stop
@@ -83,11 +125,12 @@ namespace TestTrailer
         public void SetBump(float effectiveMass, float dt)
         {
             EffectiveMass = effectiveMass;
-            float k = BumpOmegaDt * BumpOmegaDt * effectiveMass / (dt * dt) - _spring;
-            BumpStiffness = Math.Max(k, _spring);
-            BumpDamper = 2f * BumpZeta * (float)Math.Sqrt(BumpStiffness * effectiveMass);
-            BumpOmegaDtActual = (float)Math.Sqrt((BumpStiffness + _spring) / effectiveMass) * dt;
+            (BumpStiffness, BumpDamper, BumpOmegaDtActual) = Gains.Bump(effectiveMass, _spring, dt);
+            // the shock within the step's stability on that mass: rebound twice compression, rebound at most c·dt/m 0.5
+            (_damper, _rebound) = Gains.Shock(Load, SpringOmega, effectiveMass, dt);
         }
+
+        public string Shock(float dt) => $"compression {_damper:0} N·s/m, rebound {_rebound:0} N·s/m (c·dt/m {_damper * dt / Math.Max(1f, EffectiveMass):0.00} / {_rebound * dt / Math.Max(1f, EffectiveMass):0.00} on {EffectiveMass:0} kg)";
 
         // The bump stop's force: from the compression predicted one step ahead (now + dt × the closing speed), linear
         // from 0.04 m above static, damped while closing only, and no more in a step than stops the wheel's mass and
@@ -98,7 +141,11 @@ namespace TestTrailer
             AtBumpStop = predicted > BumpFrom;
             if (!AtBumpStop || BumpStiffness <= 0f)
                 return 0f;
-            float force = BumpStiffness * (predicted - BumpFrom) + BumpDamper * Math.Max(0f, closing);
+            // spec 20: it absorbs – damped closing, and on rebound its spring's push fades from all of it to 0.3 over a
+            // rebound speed of 0–0.1 m/s (no stored kick; a wheel resting on the stop keeps its full support)
+            float spring = BumpStiffness * (predicted - BumpFrom);
+            float share = 1f - (1f - BumpRebound) * Math.Clamp(-closing / BumpReboundSpeed, 0f, 1f);
+            float force = share * spring + BumpDamper * Math.Max(0f, closing);
             float limit = EffectiveMass * Math.Max(0f, closing) / Math.Max(dt, 1e-3f) + _weight;
             return Math.Min(force, limit);
         }
@@ -152,8 +199,9 @@ namespace TestTrailer
             SlideMu = rig.TireSlide * Grip;
         }
 
-        // One physics step: the ground, then the spring, damper, stick-slip grip and rolling forces at the contact
-        public void Step(Rig rig, N3 position, System.Numerics.Quaternion rotation, N3 up, N3 forward, float dt)
+        // One physics step: the ground, then the spring, damper, stick-slip grip and rolling forces at the contact. Braked
+        // (a parked trailer's handbrake, spec 13): the stick point holds along the wheel as well as across it.
+        public void Step(Rig rig, N3 position, System.Numerics.Quaternion rotation, N3 up, N3 forward, float dt, bool braked = false)
         {
             Force = 0f;
             LateralSlip = 0f;
@@ -180,7 +228,8 @@ namespace TestTrailer
             // closing: the hub moving into the ground along its normal (the suspension compressing)
             float closing = -N3.Dot(velocity, normal);
             float bump = BumpStop(Compression, closing, dt);
-            float normalForce = Math.Clamp(_spring * Compression + _damper * closing + bump, 0f, _maxForce);
+            // spec 33: the anti-roll link's push (Rig.AntiRoll, from the axle's two compressions a step ago)
+            float normalForce = Math.Clamp(_spring * Compression + (closing >= 0f ? _damper : _rebound) * closing + bump + AntiRollForce, 0f, _maxForce);
             var tangent = forward - normal * N3.Dot(forward, normal);
             if (tangent.LengthSquared() < 1e-6f)
                 return;
@@ -190,6 +239,12 @@ namespace TestTrailer
             // The tyre's sideways speed where it meets the ground, not at the hub
             var c = rig.Body.GetPointVelocity(Rig.U(Contact));
             LateralSlip = N3.Dot(new N3(c.x, c.y, c.z), lateral);
+            if (braked)
+            {
+                Braked(rig, normal, lateral, new N3(c.x, c.y, c.z), normalForce);
+                return;
+            }
+            Along = 0f;
 
             // The stick point: only its sideways offset counts (the wheel rolls on); a sideways jump drops it
             if (!_anchored)
@@ -223,7 +278,71 @@ namespace TestTrailer
                 _anchor = Contact - lateral * Offset;
             }
             float rolling = -Math.Clamp(forwardSpeed / 0.5f, -1f, 1f) * RollingResistance * normalForce;
+            // The overrun brake (spec 17): the force asked of this wheel against its rolling, scaled by its speed up to 0.6 m/s
+            // (it never locks), at most what its grip leaves beside the sideways force (the friction circle)
+            AlongSpeed = forwardSpeed;
+            Braking = 0f;
+            if (BrakeAsk > 0f)
+            {
+                // fading out toward standstill (full from 0.6 m/s): it never locks the wheel
+                float room = (float)Math.Sqrt(Math.Max(0f, peak * peak - sideways * sideways));
+                Braking = Math.Min(BrakeAsk * Math.Min(1f, Math.Abs(forwardSpeed) / BrakeFullSpeed), room);
+                rolling -= Math.Sign(forwardSpeed) * Braking;
+            }
             var force = normal * normalForce + lateral * sideways + tangent * rolling;
+            rig.Body.AddForceAtPosition(Rig.U(force), Rig.U(Contact), ForceMode.Force);
+            Force = force.Y;
+        }
+
+        // The stick point's offset along the wheel (braked only)
+        public float Along;
+
+        // The overrun brake (spec 17): what the rig asks of this wheel this step (N), what it gave, its rolling speed
+        public const float BrakeFullSpeed = 0.6f;
+        public float BrakeAsk, Braking, AlongSpeed;
+
+        // The handbrake: the stick point held in the ground's plane both ways – a spring and damper toward it up to the
+        // peak grip, past it sliding at the limit grip against the contact's motion with the point dragged along, sticking
+        // again under the tyre's adherent speed; no rolling
+        private void Braked(Rig rig, N3 normal, N3 lateral, N3 contactVelocity, float normalForce)
+        {
+            if (!_anchored)
+            {
+                _anchor = Contact;
+                _anchored = true;
+                Sliding = false;
+            }
+            var away = Contact - _anchor;
+            _anchor += normal * N3.Dot(away, normal);
+            var d = Contact - _anchor;
+            if (d.Length() > Rebase)
+            {
+                _anchor = Contact;
+                d = N3.Zero;
+                Sliding = false;
+            }
+            var v = contactVelocity - normal * N3.Dot(contactVelocity, normal);
+            // across and along the wheel, each with its own spring and damper (their effective masses differ)
+            var along = N3.Cross(lateral, normal);
+            float dl = N3.Dot(d, lateral), da = N3.Dot(d, along);
+            var spring = lateral * (-_parkStick * dl) + along * (-_parkAlong * da);
+            var grip = spring - lateral * (_parkStickDamper * N3.Dot(v, lateral)) - along * (_parkAlongDamper * N3.Dot(v, along));
+            float peak = PeakMu * normalForce, slide = SlideMu * normalForce;
+            if (Sliding && v.Length() < rig.AdherentSpeed && spring.Length() <= peak)
+                Sliding = false;
+            if (Sliding || grip.Length() > peak)
+            {
+                Sliding = true;
+                var against = v.Length() > 1e-3f ? -N3.Normalize(v) : spring.Length() > 1e-6f ? N3.Normalize(spring) : N3.Zero;
+                grip = against * slide;
+                dl = -N3.Dot(grip, lateral) / _parkStick;
+                da = -N3.Dot(grip, along) / _parkAlong;
+                d = lateral * dl + along * da;
+                _anchor = Contact - d;
+            }
+            Offset = dl;
+            Along = da;
+            var force = normal * normalForce + grip;
             rig.Body.AddForceAtPosition(Rig.U(force), Rig.U(Contact), ForceMode.Force);
             Force = force.Y;
         }

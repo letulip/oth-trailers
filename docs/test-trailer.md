@@ -81,7 +81,7 @@ From the symptoms; the first try's code would confirm them (worth a look if the 
 
 | Preset | Body L × W × H | Axles | Mass | Like |
 |---|---|---|---|---|
-| S | 2.4 × 1.4 × 0.9 m | 1 | 350 kg | a small box trailer |
+| S | 2.4 × 1.4 × 0.9 m | 1 | 400 kg | a small box trailer |
 | M | 3.6 × 1.8 × 1.6 m | 1 | 800 kg | the Pike 1902, the Sasquatch XC |
 | L | 4.6 × 2.0 × 2.2 m | 2 (tandem) | 1400 kg | the Decamp Cross X5, the Wilde Adventurer |
 
@@ -123,6 +123,8 @@ car does, or the trailer falls more than 2 m below its car – the four failures
 - `N`: hitch a trailer, or drop it; `Shift+N`: the next size (S → M → L); while driving only, the car standing to
   hitch. N is bound to nothing in the game's input actions (read from the public beta's cars bundle on 19.11.2026: the
   free letters were B, J, N, U, X; T is the game's, J Paired Planks', U the tent's) – checked again in stage 0.
+  From 0.0.8 the key is `T` («это трейлер»): the cars bundle of 13 November 2026 binds T only in the UI map
+  (`UI/ModsSort`), free while driving; `Shift+T` the next size, `Ctrl+T` removes the trailer (section 13).
 - On the screen, a line under the car's HUD: the size, the hitch force in kN, the angle between car and trailer, the
   trailer's roll, each wheel on the ground or not.
 - In the log every second while towing, and at every event: speed, the car's roll and pitch, the trailer's yaw, roll and
@@ -247,15 +249,15 @@ step does not follow. 0.0.2 sets the wheels from the ground the car's own wheels
 **What it does** (N while driving, solo or host):
 
 - **Refuses** (a line on the screen, «Test Trailer: size M not hitched: …» in the log): no car, no runner, a client
-  game («Stage 2 is solo/host only for now»), the car moving (0.5 m/s or more) or leaning over 20°, no ground under a
-  wheel, the ground behind too uneven (more than 25° of pitch or 20° of roll to the car), something in the trailer's
+  game («Stage 2 is solo/host only for now»), the car moving (0.5 m/s or more) or leaning over 40° (20° until 0.0.23), no ground under a
+  wheel, the ground behind too uneven (more than 25° of pitch or 25° of roll to the car), something in the trailer's
   volume (layers Default, Car, BrokenCar, Tree, Rock, CampableRock, Objects; the towing car ignored: «No room for the
   trailer: 'X' (Layer, its top … m over the ground under the trailer)»; Default only from 0.35 m over the ground, so a
   bumpy ground mesh on Default does not count, the others from 0.15 m), no physics add-on to step with. A trailer
   being replaced this frame (Shift+N, or N on another car) is taken out of the physics at once (its box off, its body
   kinematic without collisions) and never counts as in the way.
 - **The body:** its own GameObject in the car's scene (not the car's child), on the car's layer. `Rigidbody`: the size's
-  mass (S 350, M 800, L 1400 kg), centre of mass a third of the body's height over the floor and ahead of the axle so
+  mass (S 400, M 800, L 1400 kg), centre of mass a third of the body's height over the floor and ahead of the axle so
   11 % of the mass rests on the ball (logged as Trailer Lab's TonguePercent), inertia from two boxes (body 85 %,
   chassis and wheels 15 %, Trailer Lab's BoxInertia), interpolation None as the car's (in Script mode Unity's
   interpolation is likely ignored, and where it is not it lags the ball), ContinuousSpeculative, solver 12/4,
@@ -505,3 +507,566 @@ own size (24 November 2026), the car's look kept: «сороковые коле�
   (`tools/model_fit.py`, `preview/model/fit_M_0.0.7.png`).
 - **Log:** «wheels: one set, radius 0.400 m, from the car's rear wheels, scaled (… scaled by k)», and in the size line
   «+ lift 0.10» with «lift 4": the step would be … m, over 0.4» or «no lift».
+
+## 13. Park, lamps, T (0.0.8)
+
+[`specs/13-t-lamps-park-coop.md`](specs/13-t-lamps-park-coop.md), its 0.0.8 part, asked for on 24 November 2026: «самое
+важное – сейвы не сломать», tail lamps, unhitching so the trailer stays, T instead of N. Solo and host only, as before.
+
+- **Backups** (`Backups.cs`): in `OnInitializeMelon`, before any world loads, a thread of its own (System.IO only) copies
+  every save folder that exists – `Documents` (and `%USERPROFILE%\Documents`, OneDrive's) `\My Games\over the hill\Saves`,
+  `AppData\LocalLow\Funselektor\over the hill\My Games\over the hill\Saves` and `...\Steam\<id>\Saves` for each id – as
+  it is into `UserData/TestTrailer/Backups/<yyyy-MM-dd_HH-mm-ss>/<source>/`; the sources are only read. A folder over
+  500 MB is skipped and logged; each file is read through a stream sharing read, write and delete, retried once after
+  200 ms, else skipped and named; links (reparse points) are left out; the copy keeps each file's last-write time. No
+  new copy when the saves are as in the newest one (the same files, sizes and times). The newest 5 of our folders are
+  kept, and besides them the oldest one at least 7 days older than the newest. Nothing waits on it.
+- **Keys** (`Keys.cs`): T, Shift+T, Ctrl+T (the preferences' `Key`, N moved to T once), F11. The probe's «keys:» line
+  reads T and N in every map: the game binds T only in `UI/ModsSort`, and the keys act only while `Driving` is on.
+- **Lamps** (`Lamps.cs`): the towing car's `LightsController` – `rearlights`, `brakingRearlights`, `reverselights`
+  (`TurnableLights`: `Lights`, `Config`, `ShaderParameterID`). Each frame each group's level is its first light's
+  intensity over `Config.Intensity` while that light is on; when it is disabled, inactive or unread, the car shader's own
+  value for the group (`carMaterialPropertyBlock` at `ShaderParameterID`); the log says which source each group uses
+  («lamps: 'rearlights' level from …»). The
+  lenses: M the model's `Material.020` (the author's red strips at the back corners) given a lens material of its own;
+  S and L red boxes 12 x 9 cm on the frame rails' square rear ends; every size white reverse boxes 0.13 m inboard of them.
+  The lens material is URP Unlit with `_BaseColor` red × (3 × tail + 8 × brake), white × 6 × reverse, so bloom catches
+  it; without URP Unlit, a tinted copy of the trailer's material. Each side a red point light (2.5 m, 4 m braking) and a
+  white spot back; their intensity the level × the car's own `Config.Intensity`. Parked: off.
+- **Park** (`Trailer.cs`, `Jockey.cs`, `Wheel.cs`): T with the car under 0.5 m/s. In the frame the joint's motions are
+  set free and the joint destroyed; inside the physics step the same happens at once when the car's body is gone or the
+  game moves it (2 m or 30° in one step), the frame finishing it. Parked, the step brakes the wheels (`Wheel.Braked`:
+  the stick point held in the ground's plane both ways, peak grip sticking, limit grip sliding) and steps the jockey
+  wheel: a ray from its clamp beside the coupling head (0.12, 0, -0.2), a spring preloaded with the tow-ball load,
+  sagging 2 cm more under it again, critically damped on the effective mass at the clamp, holding the coupling at the
+  height it had on the ball. Still for a second (under 0.03 m/s and 0.03 rad/s): `Rigidbody.Sleep`, and no forces while
+  asleep. The car's colliders stay ignored until none of their bounds overlaps the trailer's (checked each frame).
+  Turned over past 45°: put upright in place, its heading kept, held. Its own checks: turned over past 60°, 2 m below
+  where it last stood, no wheel on the ground for 2 s while moving – then removed. A hitched trailer is now parked,
+  not removed, for every check but a failure of our own (the step failing or silent).
+- **Held** (out of reach): built from the file, put upright, or – with no ground under any wheel while slower than
+  0.5 m/s – nothing loaded within 50 m under its centre of mass: the body is kinematic, no forces. Ground far below
+  (a ledge) lets it fall instead. Twice a second the frame casts a 50 m ray under every wheel and lets go once all find
+  ground, near or far: it never hangs over loaded ground.
+- **Leaving a world**: the active scene is looked at first thing every frame, and a trailer whose objects went with
+  their world counts as the world going: a parked one is kept from its last pose, never written away. Our own failures
+  (the step failing or silent, a parked trailer's own checks, drawing) end the trailer but keep its line; only Ctrl+T
+  removes it. With the profile's name unread, nothing is kept or loaded in that world. The kept trailer is looked at
+  until it is built (no session yet: again).
+- **Hitch again**: the parked trailer's place is kept as the ground point under its coupling in its own frame
+  (coupling + R·(0, Ground, 0)), the same for every car, as every trailer stands at the same height (spec 12). For a
+  car, its coupling would be that point − R·(0, the car's Ground, 0): «T – hitch» when the car's hitch is within 0.2 m of
+  it across the ground and 0.25 m in height (since 0.0.28 its drawbar's 12°: S 0.60, M 0.76, L 0.91 m), within 60° of the trailer's heading, under 1 m/s. T builds the trailer
+  again for that car (the Z for its hitch) where it stands: made at the car's rotation, the joint connected, turned back
+  (the limits centred on the car); the joint's linear motions limited to the gap, the limit shrinking to none over 0.5 s,
+  then locked. Refused, it is built parked again where it stood.
+- **Map** (`MapMark.cs`): when the map is open (`MapView` found and enabled), a copy of `mapIconPrefab` under
+  `aboveFogOfWarTransform`, labelled «Trailer M», not interactable, placed by `MapView.WorldToUIPosition`. First the
+  local car is put through it and compared, on the map's layer, with the nearest player pin (`playerIndicators`'
+  `MovingParent`): more than 6 px off, no icon. Any failure gives the icon up for the session.
+- **Kept** (`Keep.cs`): `UserData/TestTrailer/Parked.cfg`, a header line and one line per profile's parked trailer,
+  `profile;map;size;x,y,z;yaw;pitch;roll;time` (the ground point under the coupling, Unity's Euler angles, UTC). The
+  profile by reflection as the other mods (`Profile.Name`, else `LegacyName`, else `Header.Name`); the map
+  `SceneLoader.CurrentScene.name`, else the active scene's. Written on parking, hitching, removing, every 30 s while a
+  parked one moved 5 cm or 2°, leaving a world and leaving the game: temporary file, `.1`…`.5` rotated, moved over.
+  Loaded once the player's car has stood 2 s (or at the first T): built parked at its place, moved up to 2 m aside (and
+  with the ground there up to 2 m up or down) if its room is taken, held until the ground answers. A file without the
+  header (an empty one too) or unreadable is set aside as `.bad-<date>` and the newest readable `.n` used; the temporary
+  file is flushed to the disk before it is moved over.
+- **Log:** «backups: game saves n folders, … MB, to '…'; 5 kept»; the probe's «keys: T: UI/ModsSort only, free while
+  driving»; «lamps: lenses: tail/brake the model's 'Material.020' …; tail/brake from 'rearlights' (k lights, configured
+  intensity …)/'brakingRearlights' …, reverse from 'reverselights' …», and in the telemetry «lamps tail a, brake b,
+  reverse c (the car shader's …)»; «parked at (x, y, z), jockey wheel on '<ground>' …»; «kept: 1 trailer in Parked.cfg for
+  '<profile>' on '<map>'»; «world: profile …, map …»; «loaded: 1 parked … held until the ground answers», «let go: …»;
+  «map icon: world-to-map checked against the game's pin, off by x px» or «map icon: not drawn …»; «parked trailer asleep
+  / awake»; «'<car>''s hitch in reach …», «hitched again by '<car>' (gap x m …, the joint centred on the car …)», «hitched
+  again: the gap of x m closed»; «collisions with the car back»; «removed: …».
+
+**The run** (the spec's): T on a car, Shift+T, the lamps in the dark (tail with the headlights, brake, reverse); stop,
+T: it stands on its jockey wheel on flat ground and on a slope for a minute; back up to it, «T – hitch», T, drive off;
+from the side at 20°; the «backups:» line and the folder; park, drive far and back, the map; leave the game and come
+back; recover the car while towing; hitch it with the Pik-Up and the Mammoth. Send `Latest.log`.
+
+## 14. Co-op, first step (0.0.9)
+
+[`specs/13-t-lamps-park-coop.md`](specs/13-t-lamps-park-coop.md), section «Co-op, first step»; what the game allows in
+[`specs/05-coop.md`](specs/05-coop.md). The host's physics only: every player with the mod tows and sees every trailer.
+
+- **One keeper per player** (`Keeper.cs`, 0.0.8's trailer logic made per player): this game's own, and on the host one
+  per guest with the mod, acting with the host's copy of that guest's car (the car whose network object's input
+  authority is the guest's `PlayerRef`, `Cars.OfPlayer`). What a keeper says goes to its player: this game's own on the
+  screen, a guest's into the host's message. `Trailers.cs` holds them, reads the world (profile, map) once a world and
+  watches the active scene first thing every frame.
+- **The room property** (`Coop.cs`): only each player's Photon custom property `trailer`
+  (`LocalPlayer.SetCustomProperties`, read four times a second from `CurrentRoom.Players`), never Fusion's reliable
+  data, RPCs or a hook on its path. Everyone: `v=1;p=<PlayerRef.Raw>;want=<S|M|L>;act=<T>,<ST>,<CT>` – the player's own
+  number (one actor per number: a second claim is dropped), and a counter per key, so the host acts on each press once
+  and none merge (counters seen for the first time are not acted on; a guest presses nothing before its number is
+  known). The host adds `host=1;t=<id>:<size>:<owner raw>:<car NetworkId.Raw>` for a hitched
+  trailer, `…:0:<x>,<y>,<z>,<yaw>,<pitch>,<roll>` for a parked one (the ground point under its coupling, Euler angles),
+  joined by `|`, and `say=<raw>:<n>:<text>|…` – the last line its checks gave each guest (refusals and «Trailer M
+  hitched» alike), shown on that guest's screen once per n. Written only on change: the list's shape, a press or a line
+  at most five times a second, a parked trailer's moving pose at most twice a second.
+- **The host flag** is trusted only from the room's master client. A failed look round takes this game's message out
+  of the room and tries again 5 s later (said once per kind). A guest that sees no `host=1` within 5 s of entering the room says so once; its T then shows «The
+  host has no trailer mod: towing is off here». The flag going away later clears the drawn trailers.
+- **On the host:** a guest's press runs `Toggle`, `NextSize` or `RemoveKey` (asked twice on the guest's side already) on
+  its keeper; Shift+T without a trailer only changes the message's `want`. A guest leaving (its message gone): departures
+  are read before arrivals, its hitched trailer is parked where it stands; its keeper is then known by name only (no
+  newcomer given its number inherits it), and the same name back takes it again. Players go by the names the game shows
+  (`OverlandSessionPlayers.GetPlayerName`; the Photon nickname is empty in this game): a guest whose name cannot be read
+  gets a trailer for the session only, never kept under a made-up name. After a host migration the new host loads its
+  kept trailers; a game that becomes a guest gives up its physics.
+- **Any car hitches any parked trailer:** T with no trailer of one's own, near another player's parked one (within 4 m),
+  hands it to this player's keeper and hitches it with the usual checks; hitched, it is this player's (one trailer
+  each: the other's line leaves `Parked.cfg`); refused, it goes back to its owner, parked. So the host can hitch a guest's
+  trailer and the guest take it back.
+- **Kept:** the host's `Parked.cfg` lines for guests carry a ninth field, the owner's Photon nickname; a guest's kept
+  trailer loads on the host once that guest's car has stood 2 s. A guest's own game keeps and loads none (the file is not even read for it).
+  The previous file is kept as `.1` only on a park, hitch or remove, or at most every 10 minutes for a moving pose.
+- **On a guest** (`Ghosts.cs`): every listed trailer is a Rig in its ghost mode – the same looks, lamps and jockey wheel,
+  its collider off, its body kinematic with collisions off, no physics step. Hitched: built from the car with that
+  network id in this game; each drawn frame the coupling sits on that car's drawn hitch, the axle follows the coupling's
+  path as on a trailing arm (it moves only along the trailer's length, `-AxleZ` behind), its height and roll from rays
+  to the ground under its two wheels, the pitch from coupling and axle, the wheels turning at the axle's speed, the
+  lamps reading that car's `LightsController` as this game shows it. Parked: eased to the host's pose over 0.2 s, built
+  from any car here. This player's «T – hitch» and «Your trailer is parked x m away» come from its own drawn trailer and
+  its drawn car; the host checks again on T.
+- **Corrections:** on a guest, each drawn frame with one or two new Fusion ticks compares its car's rigid body with where
+  its velocity and its acceleration over the last ticks (`runner.Tick`, `DeltaTime`) put it; more than 5 cm off counts as a
+  correction (Fusion's rollback to the host's snapshot and resimulation, as a player sees it – not Fusion's own count).
+  Counted towing or not and logged each second while the car moves, so the trailer's share reads against the baseline
+  («own car corrected k times (not towing)»). A parked copy is built again when the guest changes car (its wheels).
+- **Log:** «co-op: in a room as the host / a guest (player N)», «co-op: told the room …», «co-op: player N ('name') has the
+  trailer mod», «co-op: player N ('name') pressed T, wants M – the host's copy of its car '…'», «co-op: to player N:
+  «…»», «co-op: player N left …», «co-op: host flag seen (player N, after x s in the room)» / «host flag missing after 5
+  s …», «co-op: the host says «…»», «guest: drawing n trailers (hitched h, parked p)», «guest: a drawn copy of size …», and
+  each second while this guest tows «guest: towing M behind '…' (… km/h); own car corrected k times this second in f
+  ticked frames (… the largest x m)». A guest keeper's lines on the host carry «[player N]».
+
+**The run** (the spec's): a host and a guest, both with the mod: both tow; each sees the other's trailer behind the
+other's car, the lamps too; side by side, then one behind the other through a turn. The guest parks, the host hitches the
+guest's trailer, and back. The guest starts and brakes hard on a slope: the corrections line. Each sends `Latest.log`.
+
+## 15. Three models (0.0.10)
+
+[`specs/14-three-models.md`](specs/14-three-models.md): the author's Min, Med and Max as S, M and L; the binary format's
+version 2 (axles, spare wheels, rails' ends). The pictures: `tools/model_fit.py` (in Blender), `preview/model/fit_three.png`.
+
+## 16. Playtest fixes (0.0.12)
+
+[`specs/15-playtest-fixes.md`](specs/15-playtest-fixes.md), from the playtest of 0.0.11 (`Latest (64).log`).
+
+- **Drawbar** (`Look.Body`, `Shape.Sweep`): one square tube along the Z – the frame's front cross member, the step's two
+  ends, the coupling – each point a ring of four corners on the bisecting plane, pushed out by 1/cos of half the bend (a
+  mitre), so the sections share it; the coupling head the same tube 0.12 × 0.10 m for its last 0.17 m after a 0.03 m
+  taper (`HeadHalfX`, `HeadHalfY`, `HeadTaper`); both ends capped. No box, no overlap.
+- **Stick points** (`Wheel.StickGains`, `Wheel.SetStick`, `Rig.Sticks`): each contact's effective mass across and along,
+  1 / (1/M + Σ (r × n)ᵢ² / Iᵢ) round the centre of mass on the boxes' inertia, ÷ the number of wheels hitched and ÷ the
+  wheels and the jockey wheel parked (they all push the same way); the dt the step itself uses (the add-on's); the spring ω = min(3 Hz, 0.5 / dt), ζ = min(1, 0.5 / (2 ω dt)): at 50 Hz 3 Hz and ζ 0.66, c·dt/m = 0.5 (0.0.11:
+  about 1.5 on the true mass, so the stick point rang and tipped into sliding). The handbrake uses across and along gains
+  of their own. The hitch log's «wheels:» line ends with «stick points on the effective mass at each contact, the
+  smallest … kg across and … kg along a wheel (its load … kg), the jockey wheel's … kg: … Hz, ζ …, ω·dt …, c·dt/m …».
+- **Jockey wheel** (`Jockey.Grip`): a stick point both ways in the ground's plane on the effective mass at its contact,
+  0.7 of its load sticking, 0.55 sliding, sticking again under the tyre's adherent speed.
+- **Standing** (`Rig.Standing`): a hitched trailer while its car is under 0.1 m/s, a parked one always; once a minute
+  for the first 5 minutes of a standing (and after a wake), later only a minute it drifted over 0.5 cm or anything slid: «standing: drifted x cm in the last minute (y cm sideways), wheels sliding n of m steps –
+  M parked[, asleep], the jockey wheel sliding in k frames» or «… hitched, '<car>' standing».
+- **Dirt** (`Dirt.cs`): at hitching «dirt: the car body '…', shader '…', n properties: name(type[,flags][=dust|mud|…])
+  …» (the game's names from `PropertyBlockSetter`'s Dust, Mud, Snow, Sand, Wet, Rain and Damage ids), «dirt: its block
+  now holds …», and «dirt: k floats and vectors from '…' copied every 2 s while towing …: names; never
+  livery/texture/tex/main/colour/color/mask/light/lamp/emission/fade/switchable, never textures». The values come from the whole renderer's block, else each material's own block (`GetPropertyBlock(block, i)`), and the
+  game's seven amounts from the car's `PropertyBlockSetter.GetMaterialPropertyValue` where the blocks give none («dirt:
+  read from …»); Float, Range, Int and Vector; a lost body renderer is found again («found again: '…', its bounds …»).
+  Then every 2 s the values onto the model's and the frame's renderers (their property blocks: the tinted materials keep their
+  colours), and «dirt: '<name>' (the game's mud) a → b» on a change over 0.02 (each at most every 10 s). The trailer's
+  material copies keep the car material's own dirt and damage textures; only the livery, main and AO textures are white
+  on them, as before. Parked or loaded from the file: nothing copied (it keeps what it had; a loaded one starts clean).
+- **Remove** (`Keeper.ParkedLine`): parking by T says «Trailer parked: T – hitch, Ctrl+T twice – remove»; within 15 m of
+  one's own parked trailer it comes once per approach (again after the car has been more than 25 m away, or a new park) («'<car>' x m from its parked trailer: «…»»); on a guest
+  from its drawn trailer. Ctrl+T works at any distance; it takes the trailer, its map icon and its Parked.cfg line away,
+  and T then puts a new one behind the car. The probe: «keys: Ctrl: …; Shift: … (our Ctrl+T and Shift+T read the
+  keyboard itself …)», the maps now found in the asset's JSON as well.
+- **Map icon** (`MapMark.Dress`): `Icons/trailer.png` embedded (`TestTrailer.Icons.trailer.png`), `ImageConversion.LoadImage`
+  into a bilinear, clamped texture, `Sprite.Create`, `MapIcon.SetIconSprite`; the icon image black (preserving its aspect),
+  the background shown and white, `hasFixedColor` set; colours set again at each look. «map icon: the owner's
+  trailer.png (128×128) black on the prefab's background ('…') white, at the prefab's size w×h».
+- **Kept poses and sunk trailers** (`Rig.Settle`, `Rig.FromAbove`, `Keeper.KeepSettled`; 0.0.11's L was kept 2 m under
+  the ground – `Latest (64).log`: on leaving, its car vanished first and it was parked again and kept while the world was
+  being torn down; `Latest (65).log`: loaded, its rays started under the terrain and it was held for good). The rig keeps
+  its last settled pose – asleep, or still (under 0.05 m/s, 0.01 m/s up or down, 0.05 rad/s) for a second with every
+  wheel on the ground and, parked, its coupling within 0.1 m of the jockey wheel's height. Only T's own unhitch keeps the
+  pose «measured now»; parking because the car went or moved, a player leaving, leaving the world or the game keep the
+  settled pose («from the settled pose at hh:mm:ss») only when it is fresh – settled within 3 s and within 2 m of where
+  the trailer is (one monotonic clock); else nothing is written («kept: not written now – …») until it settles again, and
+  the periodic save waits too. Leaving the world unsettled, the pose measured now is kept only if the ground from above
+  confirms it within 0.3 m under the coupling and every wheel; else «not kept: it had not settled and the ground under it
+  could not be confirmed» and the file keeps its previous line.
+  Loading (and a held trailer every 2 s) looks for the ground from above: rays from 30 m above the coupling's and each
+  wheel's place, 60 m down, every hit looked at (64 at a time, cast again under the lowest when the buffer is full) –
+  only ground the wheels would stand on (normal at least 0.5 up), at most 3 m over the kept height (no roof, bridge or
+  overhang); the one nearest the kept height, the terrain only when it lies above it and the nearest is over 0.3 m off
+  (a trailer kept on a bridge or a deck stays there). Within 0.3 m it is not moved; else it goes on the found ground, its
+  heading kept, pitched and rolled to its wheels; a wheel may stand at most 0.03 m over its static height and hang its
+  travel, else the trailer is lifted until the highest wheel touches and settles («loaded: the kept height was x m under
+  the ground found from above; placed on it (…)», «held: …»; a wheel's ground not found: «… not placed from above» and
+  held).
+- **Jockey wheel's look** (`Rig.JockeyLook`, `Shape.Tyre`): a hub of our material, radius 0.075 m (`Jockey.HubRadius`),
+  0.07 m wide, in a black tyre (a tinted copy at 0.05) from 0.075 to 0.12 m with 0.012 m chamfers, 16 sides; the same on
+  the guests' drawn copies (they are the same rig).
+- **Corner stands** (`Stands.cs`, `Rig.StandsLook`, `Rig.StandsFrame`): from `Model.Stands`, at (0, FloorY, Front) in the
+  trailer's space; post, foot (its top at the post's bottom) and a 6 cm collar at the rear bar's height, in the model's
+  Alu colour (grey without one). Parked and still a second (or asleep), each slides down at 0.25 m/s, its foot's ground
+  found by a ray from 0.2 m over the foot as the wheels take it, up to the post's length less 5 cm; hitched again
+  (`Placement.StandSlides` carries the slides into the new rig) up in 0.4 s. Down: compression-only along the ground's
+  normal, no preload, at most half the trailer's weight; a stick point in the plane (0.7, sliding 0.55); the gains on
+  the effective mass at the foot (vertical, and the smaller of across and along) ÷ (wheels + 1 + stands), the same rule
+  as the wheels'. Logs: «stands: n corner stands from the model …» at building, «stands: 2 lowered to the ground (left
+  0.41 m, right 0.38 m), steadying with up to … N each (…)» once per parking, «stands: up» on hitching; the «standing:»
+  line ends with each stand's load. A guest's parked copy lowers them once eased to the host's pose (looks only).
+- **Stands, after review:** a foot found already in the ground comes up to its surface (no preload); slides carry into a
+  rebuilt rig only of the same size; moved over 5 cm or 2° on its feet, they go down again once it is still («stands:
+  the trailer moved …»); a foot with no ground in reach goes back up and looks again every 2 s. Parked, every in-plane
+  stick point (each braked wheel's two directions, the jockey wheel's and each stand's two) shares the body: each
+  contact's mass ÷ the count of those directions, and ÷ more if the sum on the smallest of them would pass ω·dt 0.5 or
+  c·dt/m 0.5; the stands' vertical springs ÷ (wheels + 1 + stands). The «wheels:» line ends «parked: n in-plane
+  directions share the body (÷ d): the whole system's worst ω·dt …, c·dt/m … on the smallest … kg …».
+
+## 17. Playtest fixes (0.0.13)
+
+[`specs/16-playtest-0012.md`](specs/16-playtest-0012.md), from the playtest of 0.0.12 (`Latest (66).log`).
+
+- **Lamps** (`TrailerLamps`): no red point lights; the lens glow (URP Unlit's HDR colour) tail 1.6, braking + 1.2,
+  reverse 2.5; at each tail lens a `LensFlareComponentSRP` copied from the car's `rearlights` (else `brakingRearlights`)
+  first lens flare – `lensFlareData`, `scale`, occlusion (`useOcclusion`, radius, offset, samples), `allowOffScreen`, the
+  attenuation curves and distances, `attenuationByLightShape` with a disabled spot looking back as `lightOverride` – its
+  intensity each frame the larger of the car's rear and braking flares' as they are, off with them. The reverse spot at
+  0.4 of the car's reverse light, 5 m. Logs: the car's groups now name their flare («a lens flare ('…', intensity …,
+  scale …)»), and once when towing «lamps: halos: n copies of the car's rear lens flare (…)».
+- **Righting** (`Rig.Upright`): the ground from above at the coupling (`FromAbove`, forced), pitched and rolled to the
+  wheels, then `FreeSpot` (out of anything it would stand in, up to 2 m aside); else its own height as before. A held
+  trailer whose own rays find no ground is forced onto the ground from above every 2 s and moved out of what it stands in.
+  A hitch refused for «no ground under the trailer's wheels» builds it behind the car as a new T («hitched behind '…' as a
+  new T would: its own place had no ground»).
+- **Masks** (`Look.MaskTexture`, `Look.PartMask`): the car shader's `_Mask_Texture` (R lights, G glass, B paint) a 4×4
+  plain texture of one kind: the base material (frame, drawbar, stands) paint; each model part paint, or glass when named
+  glass/window, `Material.013`, or darker than 0.05 (not charcoal, black, tyre). «masks: the model's parts on the car
+  shader's mask …: Alu paint, Material.013 glass, …». `_AO_Texture` stays white.
+- **Stands** (`CornerStand`): `MaxSlide` 1.0 m; the post slides its own length less 5 cm (`PostTravel`), then the inner
+  tube (0.75 of the post's thickness) shows between the post's bottom and the foot. «stands: … slides up to 1.00 m (the
+  post 0.xx, then its inner tube)».
+- **Map icon** (`MapMark.Zoom`): each look, the scale of the first other active `MapIcon` on the same layer; the
+  background left as the prefab has it. «map icon: scaled with the map's zoom as the game's icon '…'».
+- **Following the car** (`Keeper.Follow`, `FollowTick`, `Beside`): the step's game-move check (2 m or 30° in one step)
+  marks the rig `FollowCar`; the frame ends it («follows the car: size M taken away where it was …») and drops its kept
+  line; when the car has stood 1 s, `Spawn` puts the same size behind it («follows the car: size M hitched behind '…' at
+  its new place»), else parked behind, right or left of it on the ground from above («… parked behind of '…' – «T –
+  hitch»»). T or Ctrl+T in between cancel the follow.
+
+**Why M turned over four times** (`Latest (66).log`, telemetry before each): 11:54:32 downhill (car pitch −15 to −17°)
+at 30–36 km/h on gravel, the car rolling ±10–14°, one trailer wheel in the air and the other at its bump stop – it
+bounced over. 12:02:07 downhill at 40–44 km/h into a turn: the trailer ran faster than the car (48–52 km/h), pushed and
+jackknifed (17°, 47°, 67°, 79°) while the car rolled 30° – it has no brake of its own to hold back. 12:12:59 a steep side
+slope at walking pace: the trailer rolled 18° one way, the car 7° the other, the roll stop at its cap (7.9 kN·m), then a
+37° turn and the car's 28° roll took it over. 12:13:54 a bumpy track at 32–40 km/h: the roll swung −11° to +34° with a
+wheel in the air, the roll stop at its cap (9.9 kN·m), both wheels in the air at the end. The single axle on rough tracks
+at 30–45 km/h leaves the ground, the roll stop is capped at half the car's righting moment, and downhill the trailer
+pushes (the overrun brake of spec 08 is not built yet).
+
+**After review (0.0.13):** a held trailer is forced onto the ground from above only when none of its wheels' own long
+rays finds ground (else only when the kept height is over 0.3 m off), «held: …» said when it changes; `Beside` finds the
+ground at each spot first (`Rig.FindGround`: 10 m over the car's height down 30 m, qualified as the wheels take it) and
+passes a spot without; Shift+T while a follow waits picks its size; every tinted part's `_Main_Texture` and
+`_Livery_Texture` a plain sRGB texture of its own colour (the frame's grey), so a painted area wears the colour whichever
+the shader takes; the halo's direction from the disabled spot on its own object, `lightOverride` not set (if the pipeline
+wants an enabled light, it shows from every side); the map icon's scale from a point-of-interest icon not selected,
+else another.
+
+## 18. Overrun brake (0.0.14)
+
+[`specs/17-overrun-brake.md`](specs/17-overrun-brake.md). `Rig.Overrun`, called each hitched step before the wheels:
+the push is −(the joint's force on the trailer · the trailer's forward) – `currentForce` is the force on the trailer's
+own body (0.0.12's telemetry: standing, its vertical part is +52 kg on S, the tongue load the car holds up) – low-passed
+`dt / (0.1 + dt)`. `BrakeOn` 0.08 and `BrakeOff` 0.04 of the trailer's weight; the fade 0 → 1 over 0.2 s while on, back
+while off, to 0 at once in reverse; the total `fade × 0.6 × push` split evenly over all the wheels (`Wheel.BrakeAsk`; a
+lifted wheel's share is lost); none while re-hitching or with `currentForce` unread. In `Wheel.Step` (not braked) the
+wheel gives `min(ask × min(1, |v| / 0.6), √(peak² − sideways²))` against its rolling speed (`Wheel.Braking`). Reverse: `NetworkedVehicleStatus.GearboxGear
+< 0` (found on the car at hitching; Vehicle Physics counts reverse gears negative) or the car's velocity along its own
+forward under −0.3 m/s. Logs: «brake: overrun, on over … kN (0.08 of the trailer's weight), off under … kN, …», the
+telemetry's «; brake: push … kN (this second's largest …), braking … kN (n of m steps)[, reverse latch]», «brake: the
+reverse latch holds it off (the trailer pushes … kN, …)».
+
+## 19. Dirt layer (0.0.15)
+
+[`specs/18-dirt-layer.md`](specs/18-dirt-layer.md). The models are OTHM v5 (`tools/bake_model.py`): one UV0 atlas of the
+whole body (`smart_project`, 66°, island margin 0.004, the last 1 % of the square kept free for faces the bake adds
+itself) instead of 0.0.12's box projection, 1 per 4 m, and an ambient-occlusion map baked on it (Cycles, the ground
+included, 1024²), stored as a PNG at the end of the `.bin` (`TrailerModel.AoPng`). `Look.SetAo` loads it once per model
+(RGBA32, mipmaps, linear, clamped) and sets it as every model part's `_AO_Texture` in `Rig.ModelLook`; the «masks:» line
+ends «AO the model's baked map (1024×1024)», or «white (no map)». The frame, drawbar, stands and jockey wheel keep the
+white AO of `Look.Plain` (their UVs are a hair round the texture's middle).
+
+## 20. Car units (0.0.16)
+
+[`specs/19-car-units.md`](specs/19-car-units.md). `Look.InCarUnits(mesh, origin)` rewrites a mesh's vertices to
+`(v − origin) × 0.01` and its bounds; `Rig.CarMesh` does it and notes the mesh, and `Rig.Part` scales a part of such a
+mesh 100. `Rig._carOrigin` = (0, Layout.Ground + 0.12, Layout.BodyCentre.Z): the body/frame/drawbar mesh, the model mesh
+(its own space at (0, FloorY, Front), so its origin `_carOrigin − (0, FloorY, Front)`) and the jockey clamp are drawn from
+it, their parts placed at it. The unit box (springs, stands, the jockey's post), the axles, the jockey's hub and tyre and
+the plain wheels are in car units from their own pivots; every size set on a unit-box part goes ×100 (`Rig.Sized`,
+`CornerStand.Draw`). The copied car wheels are the car's own meshes, already in its units. Colliders, lenses and the
+layout are unchanged. `Dirt` adds «the car's damage layout: …» at hitching and «on the trailer: _Damage x (read back from
+'…''s block)» on a damage change; `Look.DamageTextures` names our copies' `_Damage_Texture` and `_Damage_Normal`.
+
+## 21. Playtest fixes (0.0.17)
+
+[`specs/20-playtest-0016.md`](specs/20-playtest-0016.md).
+
+- **Brake** (`Rig.Overrun`): `PushFilter` 0.4 s, `BrakeHold` 0.3 s over the on line before it engages; no braking in a
+  step where the last step left a wheel off the ground or at its bump stop. Telemetry «…; wheels in the air or at the bump
+  stop n of m steps».
+- **Shocks** (`Wheel`): `_rebound` = 2 × compression, at most `0.5 × m / dt` on the wheel's effective vertical mass
+  (`SetBump`), compression at most half the rebound; the normal force takes the compression damper while closing, the
+  rebound damper while extending. The bump stop on rebound only 0.3 of its spring (`BumpRebound`). The «wheels:» line's
+  bump part ends «shocks rebound 2 × compression within c·dt/m 0.5: compression … N·s/m, rebound … N·s/m (c·dt/m … / …
+  on … kg)».
+- **Spares** (`Rig.CopySpare`): the car's `Visual/Rear/SpareWheel/spare_wheel_rear` under its cosmetic parts; radius =
+  half the sum of its largest mesh's two larger extents at its own scale; scale 0.40 / radius; turned `SpareTurn⁻¹ ×
+  (car⁻¹ × the spare's rotation)`; centred by its first renderer's bounds; blocks from its renderers, or the road wheel's
+  when it is inactive and its blocks are empty. The «wheels:» line: «n of n spares: the car's own rear spare '…'[ (not
+  fitted)], drawn radius … m scaled by …, its own blocks / the road wheel's blocks …».
+- **Map** (`MapMark`): many icons, one per parked trailer (`Trailer.MapIcon` lists them: own, the host's keepers, the
+  host's list on a guest, labelled with `Coop.PlayerName`); each icon's localScale = a point-of-interest icon's lossyScale
+  ÷ our layer's lossyScale, every frame (from `MapView.POIMapIconsByPOI`, else an icon beside ours); the background
+  `UIManager.GetPlayerColor(owner)`, kept per player and per icon. «map icon: as big on the screen as …», «map icon: the
+  background its owner's player colour, from the game's UIManager.GetPlayerColor (…)».
+- **Colour once** (`Look.Tinted`, `Look.Plain`): on the car shader the paint's `_Color` white (the colour in its
+  textures); glass sets its colour back (`Look.SetColour`). The «masks:» line says so.
+
+**After review (0.0.17):** the bump stop's rebound share blends from 1.0 to 0.3 over a rebound speed of 0–0.1 m/s; the
+brake fades out (not zeroed) once a wheel has been off the ground for 0.1 s – a wheel on its stop still brakes – and the
+telemetry counts «wheels in the air n of m steps, at the bump stop k»; the spare copy is centred on all its renderers'
+bounds, its radius from its tyre's mesh, its blocks looked at every 2 s (the car's spare's own when fitted or not empty,
+else the road wheel's first renderer's block on every renderer of it; a switch said «spares: now …»); the map's POI icon
+looked for at most once a second while none is found, and a player's colour kept when the game reads none for them.
+
+## 22. Wheel tracks (0.0.18)
+
+[`specs/21-wheel-tracks.md`](specs/21-wheel-tracks.md). `Tracks.Make` (`Tracks.cs`), called in `Rig.Looks` after the
+wheels: the car's `Measure.CarWheels.LeftUpdater` (else the right one) `traxColliderGameObject`; the probe logs it and the
+TraxManager; each wheel a shell (inactive) under the look with a copy of it, components kept only of Transform,
+MeshFilter, MeshRenderer, SkinnedMeshRenderer, LODGroup and the four collider kinds (colliders `isTrigger`), its layer as
+the source's, its scale the source's lossy scale × `Layout.Wheels.Scale`; its turn the source's relative to the car
+(`_turn`), kept relative to the trailer. `Tracks.Place` each drawn frame: hitched, the wheel's own `Contact` while
+`Grounded`; a guest's copy a ray from 0.5 m over its hub; on when the trailer moves 0.1 m/s or more and the rig is older
+than the car's `traxActivateDelay`; parked off. The «tracks:» line at hitching; the telemetry's «tracks: n wheels
+pressing».
+
+**After review (0.0.18):** the copies are stripped in order – scripts (MonoBehaviour), joints, bodies – each on its own,
+then checked: a copy with anything else left is dropped and logged. A source with a renderer or a mesh (Trax most likely
+draws it) gets its copies' colliders switched off, so no game script's trigger can see them; only a source with colliders
+and nothing renderable keeps them, as triggers on its own layer. Each copy sits at the car's own offset of its trax object
+from its drawn wheel's middle (in the car's frame, ×0.40 / r, mirrored across for a right wheel) from our wheel's hub. The
+probe runs once per car (by its root), not on every build.
+
+## 23. Portals (0.0.19)
+
+[`specs/22-portals.md`](specs/22-portals.md). `World.Map` takes `AnalyticsManager.GetCurrentAreaName()` first.
+`Trailer.PortalWatch`, first thing each frame (not on a guest): the rising edge of
+`PortalNetworkManager.IsPortalTransitionPending`, the portal's name from `GetPortalPOI(pendingPortalId)`; every keeper's
+`PortalTravel`: a hitched rig is ended (its kept line dropped), `_followSize` its size and `_portal` set; a parked one only
+logged. `Keeper.SceneChanged` keeps the follow while `_portal`; `Trailer.SceneChanged` keeps the guest keepers with
+`PortalPending`. `FollowTick` builds it once the new car stands 1 s (`Spawn`, else `Beside`) and logs «portal: arrived in
+'…', …». `Keep` reads the world first, so a trailer parked soon after arriving is kept under the new area.
+`EnsureLoaded` adopts a 'FusionLevelLoader' line into the current area once.
+
+**After review (0.0.19):** the area is latched by `Trailer.AreaKnown` – read at most once a second from 2 s after the world
+began with this player's car there; placeholders (empty, Unknown, None, anything with loader or menu: `World.Placeholder`)
+never count; after a scene change a name equal to the previous world's is taken only after 15 s and only when no portal
+happened (a reload into the same area), else it keeps waiting and says so once. Until then every keep waits (the latest
+queued, written once the area is known) and nothing is loaded; the «world:» line gives both names. An old
+'FusionLevelLoader' line is adopted only when the ground from above confirms its coupling and wheels within 0.3 m in this
+area (`OldLineFits`), else left for a later area, said once per area. `Mine.PortalTravel` runs guarded, the edge noted
+after; a guest's trailer still waiting a minute after the portal is given up. If no real name arrives within 15 s of this player's car being there, the
+world is kept and loaded under the old shared name 'FusionLevelLoader' («area unknown: keeping under the old shared name
+…»); a real name arriving later in that world takes over (`AreaLater`), and its parked trailers' lines move to it once,
+when the ground confirms their place (`Keeper.AreaRenamed`).
+
+## 24. The test kit and its fixes (0.0.20)
+
+[`test-plan.md`](test-plan.md): `tools/check.py` (build, `dotnet test`, versions, dashes, models, embedded files, bincheck
+against both game builds), the unit tests (`tests/TestTrailer.Tests` on the Unity-free `src/TestTrailer/Pure/*.cs` and
+`Model.cs`) and `tools/log_check.py LOG --route`. The extraction kept the behaviour; then:
+
+- **A queued keep never crosses worlds.** `Keeper.SceneChanged` drops a keep still waiting for the area's name
+  (`Pure/KeepQueue.cs`) and says so: «the keep waiting for the area's name dropped with its world (…); the file keeps its
+  previous line». `KeepNow` writes a trailer whose objects are gone only from its settled pose kept in memory; measured,
+  or with none, it refuses («not kept: the trailer's objects are gone …»).
+- **Lamp levels** (`Pure/LampLevel.cs`, `Latest (69).log`: the reverse light read 0.28 for 0.3 s, then nothing): the first
+  source that reads – the group's first light while on, the shader value in the LightsController's block, the shader
+  value in the car's `PropertyBlockSetter` (`GetMaterialPropertyValue` at the group's `ShaderParameterID`), the
+  controller's `AreHeadlightsOn` / `AreBrakingLightsOn` / `AreReverseLightsOn`, the car's gear for reverse – held 0.3 s
+  (rises at once, falls 0.3 s after the last higher reading); each change of source logged (20 a group at most).
+- **Hitched sticks:** across and along each ÷ the whole-system divisor as parked (`Gains.Shared`, `Gains.Parked` over the
+  wheels' effective masses): two equal wheels stay ÷ 2; L's tandem (its wheels' effective masses differ) ÷ about 4.3
+  instead of 4, so the wheels' sum on the smallest stays within ω·dt 0.5 and c·dt/m 0.5 (it reached 0.54). The stick line
+  in the log gives both divisors and the worst sums.
+- `AreaNames.Placeholder` matches whole names (ignoring case): FusionLevelLoader, MainMenu, Bootstrap, PersistentObjects,
+  Unknown, None, the mod's own «?», and empty. A backup made in the same second as the last gets `_2`, `_3` … and stays
+  ours (pruned and compared). Parked.cfg's «the previous file kept as .1» only when there was one.
+
+## 25. The winch on a hitched trailer (0.0.21)
+
+[`specs/23-winch.md`](specs/23-winch.md). `WinchRear` (one per keeper, `Keeper.LateTick` before drawing): while
+`Rig.Hitched`, `Rig.RearInCar` gives the trailer's rear centre – (0, `Layout.LineY`, `Layout.Back` − 0.05) in the trailer's
+space from its body's pose – in the car body's space; the car's `Winch/WinchAttachPoints/Rear` is set there by world
+position (its rotation untouched). `RearPoints` (`Pure/WinchLogic.cs`) remembers the point's local position and rotation
+the first time a car's point is moved and gives them back on `Release`: not hitched (unhitched, parked, removed, Shift+T
+rebuilding, the car gone), hitched to another car (released first), `Keeper.SceneChanged` (then the originals are
+forgotten), `Keeper.Quit`. `Measure.HitchOf` takes the point's original local position while it is moved, so a rebuild in
+the same frame hitches where the car's own point is. `WinchPatch` patches `VehicleWinchSystem.ApplyAlongRope` by name in
+`OnInitializeMelon`; its prefix finds the pulled body among the moved points (`WinchRear.Active`, by the car body's
+instance id) and, where `WinchRedirect.Redirects` (host or alone, the towing car's body, `pB` within 0.5 m of the moved
+point), sets `bodyB` to the trailer's body and `bIsDynamic` true and lets the game's method run. `WinchProbe` (once a
+second over `Cars.Every`) says each winch's attach – `WinchIsAttached` rising, `IsStaticAnchor`,
+`WinchedMovableObjectRigidbody`, `WinchedCarPlayerRef`, `WinchAttachPointInCar`, `WinchAnchorPoint`, the target's nearest
+attach point – and its release.
+
+## 26. Winch playtest fixes (0.0.22)
+
+[`specs/24-winch-fixes.md`](specs/24-winch-fixes.md).
+- **The Rear point:** `WinchRear` (static) with `RearRegistry<(Vector3, Quaternion)>`.
+  - `Hold(rig)` runs from `Keeper.LateTick` while hitched. It moves the point when `WinchModes.Decide(hitched, own,
+    other)` is `AtTrailer`, and otherwise calls `Back`. `own` is the towing car's `VehicleWinchSystem.WinchState` not
+    `Disabled`, or a `ManualPointSelectionState`. `other` is any other tracked car's winch within its `MaxWinchRange` plus
+    5 m. Both are read at most 4 times a second.
+  - `Back(rig)` (`RearRegistry.BackBy`, only the mover's) is called first thing in `Rig.Park` and `Rig.Destroy`.
+  - `Sweep` runs from `Mod.OnUpdate` and `OnLateUpdate` over `RearRegistry.Stale`.
+  - `Trailer.SceneChanged` and `Trailer.Quit` call `SceneChanged` / `BackAll`.
+  - Each rig has an `Id` and its car's `CarId`, read once.
+- **Own winch:** the `ApplyAlongRope` prefix's `Own` logs the towing car's own winch once a second.
+- **Put-back:** `Rig.Upright` goes through `FreePlace.Tries` with `FromAbove(…, force)` and `Room(…, carCounts: true)`.
+  With no free place it sets `Rig.NoFreePlace`, and `Keeper.Park` ends the trailer through `EndOnFailure`.
+  `Rig.ParkedCheck` puts a turned-over parked trailer back the same way.
+- **The line:** `Keeper.EndOnFailure` takes the Parked.cfg line out (`KeptLine.Keeps` is false for a failure or no free
+  place).
+- **Held:** while `Rig.Held`, `TryHitch` refuses and `Hint` says why once per approach.
+
+## 27. A light trailer rides softer (0.0.23)
+
+[`specs/25-light-springs.md`](specs/25-light-springs.md).
+- `Gains.Lightness(load)` is 0 at `HeavyLoad` (300 kg a wheel) and over, 1 at `LightLoad` (180 kg) and under.
+- `Gains.SpringOmega(load)`, `Gains.BumpFrom(load)` and `Gains.Travel(travel, g, load)` follow it: 1.2 → 1.0 Hz, +0.04 →
+  +0.06 m, the travel plus the extra sag.
+- `Wheel` takes all three in its constructor; `Wheel.BumpFrom` is the wheel's own now, no longer a constant.
+- Test: `GainsTests.LightWheelsRideSofter` – heavy wheels exactly as before, light ones 1.0 Hz and +0.06 m, the room over
+  static the same for all, S light and M, L heavy as built.
+
+## 28. A shorter log, a new trailer on a slope, the map icon's zoom (0.0.23)
+
+[`specs/26-playtest-0022.md`](specs/26-playtest-0022.md).
+- `Pure/TelemetryGate.cs`: `Quiet(car, trailer, air, stop, rollStop)` and `Write(quiet, wasQuiet, sinceWritten)`;
+  `Rig` keeps `_telemetryQuiet` and `_telemetryWritten`. Tests: `TelemetryGateTests`.
+- `Rig.MaxSpawnTilt` 40°, `MaxRollFix` 25°; `Keeper` logs a new trailer put on with the car leaning over 20° (route H7).
+- `MapMark.Zoom` takes a cabin's icon from `MapView.mapIcons` first; `ZoomProbe` logs the zoom and the scales (route L10).
+
+## 29. A shorter log while driving (0.0.24)
+
+[`specs/27-log-every-5s.md`](specs/27-log-every-5s.md).
+- `TelemetryGate.MovingEvery` 5 s; `Rig`'s telemetry keeps its counters until a line is written and says «this line
+  covers N s»; quiet is judged on the second's own counts (`_airAt`, `_stopAt`, `_rollStopAt`), the fewest steps in a
+  second on `_stepsTotalAt`.
+- `Ghosts` (a guest's own car): the same gate, «in the last N s».
+- `WinchRear.Hold` returns when the car is no longer alive.
+- Tests: `TelemetryGateTests.EveryFiveSecondsMovingThirtyStanding`.
+
+## 30. The trailer's own winch points (0.0.25)
+
+[`specs/28-trailer-winch-points.md`](specs/28-trailer-winch-points.md).
+- `Hooks.cs` (`TrailerHooks`): `Make` from `Rig`'s build (host rigs and drawn copies), `Remove` in `Rig.Destroy`, `Frame`
+  from `Mod.OnLateUpdate` (the points after their trailers, the ropes' anchors after the points), `Near` (host rigs only)
+  and `NearAny` (the probe), `IsHook` (never ground in `Rig.IsGround`).
+- `WinchPatch.Prefix`: a static anchor near a point – `Rig.WinchPull`, `TrailerHooks.Hold`; `Rig.WinchPulled` turns the
+  parked wheels' handbrake off (`ParkedStep`).
+- `Keeper.LateTick` no longer calls `WinchRear.Hold`; `WinchRear`'s put-back and sweep stay for safety.
+- `WinchHookLogic` (Pure): the points' offsets, the match distance, `Share`. Tests: `WinchTests.HookShareByMass`,
+  `WinchTests.HooksOnEverySize`.
+
+## 31. The drawn rope follows the point (0.0.26)
+
+[`specs/29-winch-rope-follows.md`](specs/29-winch-rope-follows.md).
+- `TrailerHooks.Scan` (4 Hz, every machine) and `Follow` (every frame): `WinchAnchorPoint` on the host
+  (`WinchPatch.Physics`), the winch's `dummyRigidbodyAnchor` everywhere; `TrailerHooks.HasRope(rig)`.
+- `Rig.OnRope`: `ParkedStep`'s handbrake, `StandsFrame(!OnRope)`, `Jockey.Rolling`.
+
+## 32. The rope-end body kept apart, the force capped (0.0.27)
+
+[`specs/30-winch-dummy-apart.md`](specs/30-winch-dummy-apart.md).
+- `TrailerHooks.KeepApart` / `Together` (the winch's pointer → the dummy's colliders and `Rig.Box`), `IsRopeDummy` in
+  `Rig.IsGround` and `Rig.Room`.
+- `WinchPatch.Prefix`: `WinchHookLogic.Capped(wanted, maxTension, share)`. Test: `WinchTests.HookForceCapped`.
+
+## 33. Hitching on a rise (0.0.28)
+
+[`specs/31-hitch-height-by-pitch.md`](specs/31-hitch-height-by-pitch.md).
+- `Pure/HitchLogic.cs`: `HeightLimit(Layout.AxleZ)` (12°, at least 0.25 m), `CloseSeconds(gap)` (0.5 s per 0.25 m).
+- `Rig.HitchHeightLimit` in `Keeper.TryHitch`, `Keeper`'s hint and `Ghosts`' hint; `Rig._closeSeconds` for the joint's
+  closing. `Keeper.HitchHeight` (0.25 m) is no longer used for a parked trailer. Tests: `HitchLogicTests`.
+
+## 34. On a rock, not gone (0.0.29)
+
+[`specs/32-stranded-not-removed.md`](specs/32-stranded-not-removed.md).
+- `Pure/Stranded.cs`: `Stranded.Falling` in `Rig.Check` and `Rig.ParkedCheck`; `UprightTries` in `Rig.Upright` (no place:
+  `NoPlace`, put back: `PutBack`) and `Rig.ParkedCheck` (`Due`). Tests: `StrandedTests`.
+- `Rig.NoFreePlace` removed; `Keeper.Park` no longer ends a trailer for it.
+
+## 35. The jockey wheel's leg, the anti-roll link (0.0.30)
+
+[`specs/33-jockey-level-anti-roll.md`](specs/33-jockey-level-anti-roll.md).
+- `Pure/JockeyLogic.cs`: `ArmRest`, `LevelRest`; `Jockey.Level`; `Rig.ParkedStep` levels after a rope (`_ropeWas`) or a
+  push (`_jockeyArmedAt`), the let-go after a put-back levels too.
+- `Gains.AntiRoll(load)`, `Wheel.AntiRollRate` / `AntiRollForce`, `Rig.AntiRoll()` before each wheel step (hitched and
+  parked). Tests: `JockeyAndRollTests`.
+
+## 36. The jockey wheel's leg at the ball's height (0.0.31)
+
+[`specs/34-jockey-stance.md`](specs/34-jockey-stance.md).
+- `JockeyLogic.StanceRest`, `Jockey.Stance` (replacing `Level`); `JockeyLogic.MovedFar` 2 m, `SettleAfterKey` 5 s
+  (`Rig._parkedAt`). Test: `JockeyAndRollTests.StanceHoldsTheCouplingAtTheBallsHeight`.
+
+## 37. The jump guard (0.0.32)
+
+[`specs/35-jump-guard.md`](specs/35-jump-guard.md).
+- `WinchPatch.Prepared` (postfix on `PrepareAttachToStaticAnchorPoint`) → `TrailerHooks.KeepAllApart`.
+- `Pure/JumpGuard.cs`; `Rig.ParkedCheck` keeps `_guardPos` a frame back and puts the trailer back at `_settledBase` /
+  `_settledRot` («put back after a jump», the jockey wheel's leg at its stance). Test: `StrandedTests.JumpIsAFault`.
+
+## 38. The winch's pull-through (0.0.33)
+
+[`specs/36-winch-pull-through.md`](specs/36-winch-pull-through.md).
+- `Pure/WinchBoost.cs` (`Step`, `Share`), `Rig.Boost` / `Rig.BoostTold`; `WinchPatch.Prefix` raises the share by it
+  before `WinchHookLogic.Capped`. Tests: `WinchBoostTests`.
+
+## 39. The frame-rate line (0.0.34)
+
+[`specs/37-perf-line.md`](specs/37-perf-line.md).
+- `Perf.cs` (`PerfProbe.Frame`, `AddUpdate`, `AddStep`), `Mod.OnUpdate`/`OnLateUpdate` timed, `Rig.Step` → `StepInner`,
+  `TrailerHooks.Count`; `tools/log_check.py` `perf_summary`.
+
+## 40. Trees see-through over the trailer (0.0.35)
+
+[`specs/38-see-through.md`](specs/38-see-through.md).
+- `SeeThrough.cs` (`SeeThroughPatch`, a postfix on `GlobalCapsuleMask.Update`), `Pure/SeeThroughLogic.cs`,
+  `TrailerHooks.Rigs()`. Tests: `SeeThroughTests`.
+
+## 41. The first build on the beta (0.0.37)
+
+[`specs/39-first-build.md`](specs/39-first-build.md).
+- `Pure/BuildClock.cs` (`FirstStep.Silent`, `BuildClock`), `Rig.Built`, `Rig.Lap` in `Create`, `Build` and `Looks`;
+  `Check`/`ParkedCheck` from the build's end; `tools/log_check.py` «builds timed». Tests: `BuildClockTests`.
+
+## 42. The map icon as big as the game's icons (0.0.38)
+
+[`specs/40-map-icon-size.md`](specs/40-map-icon-size.md).
+- `MapMark.SizeUp`, `MapMark.Width`, `Pure/MapSize.cs` (`MapSize.Factor`). Tests: `MapSizeTests`.
+
