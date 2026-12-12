@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MOD = ROOT / "src" / "TestTrailer"
-DLL = MOD / "bin" / "Release" / "net6.0" / "TestTrailer.dll"
+DLL = MOD / "bin" / "Release" / "net6.0" / "OverlandTrailers.dll"
 BINCHECK_REPO = Path("/Users/letulip/Projects/Claude/oth-long-protector")
 GUARDED = ["Il2Cpp.GlobalCapsuleMask::get_capsuleRadius", "Il2Cpp.GlobalCapsuleMask::get_playerPos"]
 GAME_BUILDS = [ROOT / "ref" / "Il2CppAssemblies", ROOT / "ref" / "Il2CppAssemblies_beta_2026-11-17", ROOT / "ref" / "Il2CppAssemblies_beta_2026-12-05"]
@@ -118,6 +118,7 @@ def check_embedded(rep):
         return
     dll = DLL.read_bytes()
     items = [(p, f"TestTrailer.Models.{p.stem}.bin") for p in sorted((MOD / "Models").glob("*.bin"))]
+    items += [(p, f"TestTrailer.Fold.{p.stem}.bin") for p in sorted((MOD / "Fold").glob("*.bin"))]
     items += [(p, f"TestTrailer.Icons.{p.stem}.png") for p in sorted((MOD / "Icons").glob("*.png"))]
     for path, name in items:
         named = name.encode("utf-8") in dll
@@ -147,7 +148,7 @@ def check_bincheck(rep):
             rep.fail(f"ref/{build.name} not here: not checked against it")
             continue
         code, out = run(["dotnet", str(tool), str(build), str(DLL)])
-        m = re.search(r"== TestTrailer\.dll: (\d+) not in the interop", out)
+        m = re.search(r"== \w+\.dll: (\d+) not in the interop", out)
         missing = [l.strip() for l in out.splitlines() if l.startswith("    ")]
         if not m:
             rep.fail(f"bincheck against ref/{build.name}: no result ({out.strip()[-200:]})")

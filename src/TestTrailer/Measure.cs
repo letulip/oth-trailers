@@ -21,6 +21,7 @@ namespace TestTrailer
             public N3 Rear, RearWorld;
             public string TowBarNode;           // the node's path under the root, or null when the car has none
             public bool TowBarActive;
+            public string TowBarIgnored;        // spec 45: why a fitted tow bar is not used, or null
             public N3 TowMin, TowMax;           // the tow bar's drawn bounds in car space
             public float TowRearY;              // the height at its rear-most end
             public string TowRearYHow;
@@ -171,6 +172,26 @@ namespace TestTrailer
             return null;
         }
 
+        // Spec 45: the car's own rear spare under its cosmetic parts: 'spare_wheel_rear' on 14 cars of the game, named for
+        // the car ('Marshal_wheel') on the other 7 – all made alike (SparePose); or null
+        public static Transform RearSpare(Transform root)
+        {
+            var cosmetic = CosmeticParts(root);
+            var group = cosmetic != null ? cosmetic.Find("Visual/Rear/SpareWheel") : null;
+            if (group == null)
+                return null;
+            var named = group.Find("spare_wheel_rear");
+            if (named != null)
+                return named;
+            for (int i = 0; i < group.childCount; i++)
+            {
+                var child = group.GetChild(i);
+                if (child.name.EndsWith("_wheel", StringComparison.OrdinalIgnoreCase))
+                    return child;
+            }
+            return null;
+        }
+
         public static Hitch HitchOf(Transform root)
         {
             var hitch = new Hitch();
@@ -192,12 +213,24 @@ namespace TestTrailer
                 if (hitch.TowBarActive)
                     TowBarBounds(root, towBar, hitch);
             }
-            if (hitch.TowBarActive && hitch.HasBall)
+            // Spec 45: a tow bar a mod has moved away from the car's rear is not the hitch
+            bool bar = hitch.TowBarActive && (hitch.HasBall || hitch.TowMin.Z < hitch.TowMax.Z);
+            if (bar && hitch.HasRear)
+            {
+                float middle = hitch.HasBall ? (hitch.Lod0Min.X + hitch.Lod0Max.X) / 2f : (hitch.TowMin.X + hitch.TowMax.X) / 2f;
+                var end = hitch.HasBall ? new N3(middle, hitch.Ball.Y, hitch.Ball.Z) : new N3(middle, hitch.TowRearY, hitch.TowMin.Z);
+                if (!TowBarTrust.Ok(hitch.Rear, end))
+                {
+                    bar = false;
+                    hitch.TowBarIgnored = $"its tow bar is {N3.Distance(hitch.Rear, end):0.00} m from there, over {TowBarTrust.Reach} m: moved by a mod, not used";
+                }
+            }
+            if (bar && hitch.HasBall)
             {
                 hitch.Point = hitch.Ball;
                 hitch.Source = $"the tow ball estimated from the tow bar's LOD0 bounds (their top less {BallTop * 100f:0.0} cm, their rear plus {BallRear * 100f:0.0} cm)";
             }
-            else if (hitch.TowBarActive && hitch.TowMin.Z < hitch.TowMax.Z)
+            else if (bar)
             {
                 float x = hitch.HasRear ? hitch.Rear.X : (hitch.TowMin.X + hitch.TowMax.X) / 2f;
                 hitch.Point = new N3(x, hitch.TowRearY, hitch.TowMin.Z);
@@ -206,7 +239,7 @@ namespace TestTrailer
             else if (hitch.HasRear)
             {
                 hitch.Point = hitch.Rear;
-                hitch.Source = "the winch's rear attach point";
+                hitch.Source = "the winch's rear attach point" + (hitch.TowBarIgnored != null ? $" ({hitch.TowBarIgnored})" : "");
             }
             else
             {

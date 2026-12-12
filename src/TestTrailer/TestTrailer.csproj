@@ -2,8 +2,9 @@
 
   <PropertyGroup>
     <TargetFramework>net6.0</TargetFramework>
-    <AssemblyName>TestTrailer</AssemblyName>
+    <AssemblyName>OverlandTrailers</AssemblyName>
     <RootNamespace>TestTrailer</RootNamespace>
+    <DefineConstants>$(DefineConstants);TRAILER_TENT</DefineConstants>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -17,8 +18,14 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- The livery catalogue shared with TrailerLiveries (0.0.39) and the tent's picture (0.0.40) -->
+    <Compile Include="../TrailerLiveries/Catalog.cs;../TrailerLiveries/PaintTarget.cs;../TrailerLiveries/Pixels.cs" />
+    <EmbeddedResource Include="../TrailerLiveries/Stripes/*.png" LogicalName="Stripes.%(Filename).png" />
+    <EmbeddedResource Include="Camp/unfolding_tent.png" LogicalName="OverlandTrailers.Tent.png" />
     <!-- Authors' trailer bodies baked by tools/bake_model.py (spec 11) -->
     <EmbeddedResource Include="Models/*.bin" LogicalName="TestTrailer.Models.%(Filename).bin" />
+    <!-- What unfolds on them, baked by tools/bake_fold.py (spec 46) -->
+    <EmbeddedResource Include="Fold/*.bin" LogicalName="TestTrailer.Fold.%(Filename).bin" />
     <!-- The owner's map icon (spec 15) -->
     <EmbeddedResource Include="Icons/*.png" LogicalName="TestTrailer.Icons.%(Filename).png" />
   </ItemGroup>
@@ -47,7 +54,9 @@
     <Reference Include="$(Il2CppAssemblies)/UnityEngine.TerrainPhysicsModule.dll" Private="false" />
     <Reference Include="$(Il2CppAssemblies)/UnityEngine.TerrainModule.dll" Private="false" />
     <Reference Include="$(Il2CppAssemblies)/UnityEngine.ImageConversionModule.dll" Private="false" />
+    <Reference Include="$(Il2CppAssemblies)/Unity.RenderPipelines.Universal.Runtime.dll" Private="false" />
     <Reference Include="$(Il2CppAssemblies)/UnityEngine.UI.dll" Private="false" />
+    <Reference Include="$(Il2CppAssemblies)/Unity.TextMeshPro.dll" Private="false" />
     <Reference Include="$(Il2CppAssemblies)/UnityEngine.UIModule.dll" Private="false" />
     <Reference Include="$(Il2CppAssemblies)/Il2CppJBooth.MicroSplat.Core.dll" Private="false" />
   </ItemGroup>

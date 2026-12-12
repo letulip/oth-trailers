@@ -16,8 +16,10 @@
   <ItemGroup>
     <Compile Include="../../src/TestTrailer/Pure/*.cs" Link="Pure/%(Filename)%(Extension)" />
     <Compile Include="../../src/TestTrailer/Model.cs" Link="Pure/Model.cs" />
+    <Compile Include="../../src/TestTrailer/Camp/TentIntent.cs" Link="Pure/TentIntent.cs" />
     <!-- the same resources under the same names as the mod's DLL -->
     <EmbeddedResource Include="../../src/TestTrailer/Models/*.bin" LogicalName="TestTrailer.Models.%(Filename).bin" />
+    <EmbeddedResource Include="../../src/TestTrailer/Fold/*.bin" LogicalName="TestTrailer.Fold.%(Filename).bin" />
   </ItemGroup>
 
   <ItemGroup>

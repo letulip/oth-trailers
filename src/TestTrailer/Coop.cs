@@ -25,6 +25,7 @@ namespace TestTrailer
     //
     //   every player: v=1;p=<PlayerRef.Raw>;want=<S|M|L>;act=<T>,<ST>,<CT>   – the size it wants and a counter of its
     //                 presses of each key (T, Shift+T, Ctrl+T), so the host acts on each press once, none merged
+    //                 [roof=<0|1>: its trailer unfolded;] [paint=<size>:<livery>,…: the liveries it chose (PaintNames)]
     //   the host adds: host=1;t=<id>:<size>:<owner raw>:<car network id>|<id>:<size>:<owner raw>:0:<x>,<y>,<z>,<yaw>,<pitch>,<roll>|…
     //                 (hitched: the car's NetworkId.Raw; parked: the ground point under the coupling and Unity's Euler
     //                 angles) and say=<raw>:<n>:<text>|… – what the host's checks say to that player (a refusal, «Trailer M
@@ -38,6 +39,16 @@ namespace TestTrailer
     // gets a trailer for the session only.
     internal static class Coop
     {
+#if TRAILER_TENT
+        internal static readonly HashSet<int> TentUp = new(), TentPeers = new();
+#endif
+        // The liveries the other players chose, by player and size (0.0.52)
+        private static readonly Dictionary<int, Dictionary<string, string>> Paints = new();
+
+        // What livery another player's trailer of that size wears, or null: not told
+        public static string PaintOf(int raw, string size) =>
+            Paints.TryGetValue(raw, out var chosen) && chosen.TryGetValue(size, out var id) ? id : null;
+
         private const string Key = "trailer";
         private const float LookEvery = 0.25f, HostGrace = 5f, PoseEvery = 0.5f, UrgentEvery = 0.2f;
 
@@ -217,12 +228,23 @@ namespace TestTrailer
             _lastSay = -1;
             _told = _toldShape = null;
             Claims.Clear();
+            Paints.Clear();
+#if TRAILER_TENT
+            TentUp.Clear();
+            TentPeers.Clear();
+#endif
         }
 
         // --- writing ---------------------------------------------------------------------------------------------------
         private static string Message(out string shape)
         {
             var text = new StringBuilder($"v=1;p={Me};want={Look.Presets[_want].Name};act={Presses[0]},{Presses[1]},{Presses[2]}");
+#if TRAILER_TENT
+            text.Append(TrailerCamp.LocalUp ? ";roof=1" : ";roof=0");
+#endif
+            string paint = TrailerLiveries.Finishes.Chosen;
+            if (paint.Length > 0)
+                text.Append(";paint=").Append(paint);
             var shapeText = new StringBuilder(text.ToString());
             if (Seat == Seat.Host)
             {
@@ -320,6 +342,19 @@ namespace TestTrailer
                 Claims[raw] = entry.Key;
                 heard.Add((raw, entry.Key, GameName(raw), fields));
             }
+#if TRAILER_TENT
+            TentUp.Clear();
+            TentPeers.Clear();
+            foreach (var (player, _, _, fields) in heard)
+                if (fields.TryGetValue("roof", out var roof) && (roof == "0" || roof == "1"))
+                {
+                    TentPeers.Add(player);
+                    if (roof == "1") TentUp.Add(player);
+                }
+#endif
+            // a player who left keeps the livery heard last: its trailer may still stand here
+            foreach (var (player, _, _, fields) in heard)
+                Paints[player] = PaintNames.Read(fields.TryGetValue("paint", out var paint) ? paint : null);
             foreach (var raw in new List<int>(Claims.Keys))
                 if (!actors.Contains(Claims[raw]))
                     Claims.Remove(raw);

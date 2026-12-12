@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace TestTrailer
 {
@@ -52,6 +53,24 @@ namespace TestTrailer
             }
             else
                 _next = now + Every;
+        }
+    }
+
+    // Spec 48: a parked trailer found under the ground is put back on it, at most three times within a minute
+    internal sealed class Rescues
+    {
+        public const int Most = 3;
+        public const double Within = 60.0;
+        private readonly Queue<double> _taken = new();
+
+        public bool Take(double now)
+        {
+            while (_taken.Count > 0 && now - _taken.Peek() > Within)
+                _taken.Dequeue();
+            if (_taken.Count >= Most)
+                return false;
+            _taken.Enqueue(now);
+            return true;
         }
     }
 }

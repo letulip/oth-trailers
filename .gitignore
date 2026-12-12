@@ -1,5 +1,5 @@
 # Game-derived files stay local: they come from the player's own install
-ref/
+ref
 dist/
 **/bin/
 **/obj/

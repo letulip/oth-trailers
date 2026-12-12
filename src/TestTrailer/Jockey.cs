@@ -27,7 +27,7 @@ namespace TestTrailer
         private N3 _anchor;
         private bool _anchored;
         public bool Armed, Grounded, Sliding;
-        public float StickMass, Offset;
+        public float StickMass, Offset, PlaneForce;
         public float Rest, Distance, Force;
         public int GroundId;
         public N3 Contact;
@@ -101,6 +101,7 @@ namespace TestTrailer
         public void Step(Rig rig, N3 position, NQ rotation)
         {
             Force = 0f;
+            PlaneForce = 0f;
             if (!Armed && !Arm(rig, position, rotation))
                 return;
             if (!Find(rig, position, rotation))
@@ -114,6 +115,7 @@ namespace TestTrailer
             float closing = -N3.Dot(new N3(v.x, v.y, v.z), _normal);
             float force = Math.Clamp(_load + _k * (Rest - Distance) + _c * closing, 0f, _max);
             var grip = Grip(rig, force);
+            PlaneForce = grip.Length();
             rig.Body.AddForceAtPosition(Rig.U(_normal * force + grip), Rig.U(Contact), ForceMode.Force);
             Force = force;
         }

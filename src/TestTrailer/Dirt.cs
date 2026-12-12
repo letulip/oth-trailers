@@ -280,6 +280,9 @@ namespace TestTrailer
 
         private static bool Allowed(string name)
         {
+            // spec 50: the trailer's own, part by part (SnowScale): the car's would lay the snow two to three times too big
+            if (name == "_Tiling_Offset")
+                return false;
             string lower = name.ToLowerInvariant();
             foreach (var word in Never)
                 if (lower.Contains(word))

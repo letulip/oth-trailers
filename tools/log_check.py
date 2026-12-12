@@ -102,12 +102,12 @@ def analyse(path):
     text = Path(path).read_text(encoding="utf-8", errors="replace")
     lines = text.splitlines()
     out = []
-    versions = re.findall(r"TestTrailer v(\S+)", text)
+    versions = re.findall(r"(?:TestTrailer|Overland Trailers) v(\S+)", text)
     worlds = [l for l in lines if re.search(TT + r"world: profile", l)]
     areas = Counter(m.group(1) for l in worlds for m in [re.search(r"(?:area|map) '([^']*)'", l)] if m)
-    warnings = [l for l in lines if re.search(r"\[WARNING\] \[TestTrailer\]", l)]
-    errors = [l for l in lines if re.search(r"\[ERROR\] \[TestTrailer\]", l)]
-    failed = [l for l in lines if "[TestTrailer]" in l and "Test Trailer probe" not in l
+    warnings = [l for l in lines if re.search(r"\[WARNING\] \[(?:TestTrailer|Overland Trailers)\]", l)]
+    errors = [l for l in lines if re.search(r"\[ERROR\] \[(?:TestTrailer|Overland Trailers)\]", l)]
+    failed = [l for l in lines if ("[TestTrailer]" in l or "[Overland Trailers]" in l) and "Test Trailer probe" not in l
               and re.search(r"Exception|failed \(|failed:", l)]
     out.append(f"== {Path(path).name}")
     out.append(f"version: {', '.join(sorted(set(versions))) or 'not found'} ({len(versions)} game start{'s' if len(versions) != 1 else ''}); "
@@ -179,11 +179,12 @@ def analyse(path):
     # parking, detaches, rollovers
     parks = [re.sub(r".*asleep when still – ", "", l) for l in lines if re.search(TT + r"parked at \(", l)]
     reasons = Counter(short(p.split(";")[0]) for p in parks)
-    rollovers = sum(1 for p in parks if "turned over" in p)
+    rollovers = sum(1 for p in parks if "turned over" in p) + sum(1 for l in lines if re.search(TT + r"the parked trailer turned over", l))
+    rescued = [l for l in lines if re.search(TT + r"the parked trailer .*put back where it last stood", l)]
     detaches = {r: n for r, n in reasons.items() if r != "unhitched by the key"}
     out.append(f"parked {len(parks)} time{'s' if len(parks) != 1 else ''}: unhitched by the key {reasons.get('unhitched by the key', 0)}, "
                f"detached {sum(detaches.values())}" + (": " + "; ".join(f"{r} ×{n}" for r, n in detaches.items()) if detaches else ""))
-    out.append(f"rollovers: {rollovers} (put back on its wheels)")
+    out.append(f"rollovers: {rollovers}; put back from under the ground: {len(rescued)}")
 
     # held and never let go: a hold started, then neither let go nor ended before the next trailer or the log's end
     never, pending = 0, False

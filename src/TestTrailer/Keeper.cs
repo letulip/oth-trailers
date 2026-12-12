@@ -514,6 +514,7 @@ namespace TestTrailer
                 }
                 else
                     _rig.ParkedFrame();
+                _rig.Weather(Car());
             }
             catch (Exception e)
             {

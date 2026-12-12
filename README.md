@@ -9,7 +9,7 @@ What comes next, in order: [`docs/specs/`](docs/specs/README.md).
 How a version is checked – the gate (`tools/check.py`), the unit tests without the game (`tests/TestTrailer.Tests`), the
 playtest route and the log check (`tools/log_check.py`): [`docs/test-plan.md`](docs/test-plan.md).
 
-## What it does (0.0.38)
+## What it does (0.0.54)
 
 - **T** puts a trailer behind the car you drive, alone or in co-op, only with the car
   standing, upright and with room behind it. **T** again with the car standing unhitches it and parks it where it
@@ -39,6 +39,9 @@ playtest route and the log check (`tools/log_check.py`): [`docs/test-plan.md`](d
 - **On the map:** a parked trailer gets an icon of the game's own kind with the label «Trailer M» – drawn only once the
   map's own world-to-map transform has been checked against the game's pin for your car (otherwise none, and the log
   says why).
+- **A campfire and a repair kit out of the trailer:** hitched, or parked within 15 m, your trailer adds two icons to the
+  game's tools screen with how many it has left – nights S 3, M 4, L 6, repairs S 2, M 3, L 5. They are the game's own
+  camp and repair; the car's slots and the game's save are not touched. Restocked at points of interest and cabins.
 - **Kept between sessions:** parked trailers are kept in `UserData/TestTrailer/Parked.cfg` (profile, map, size, place;
   never in the game's save), written whole to a temporary file and moved over, the previous file kept as `.1`…`.5`.
   Loading a world with that profile and map, once your car stands, the trailer is built where it was (moved aside up to
@@ -71,10 +74,56 @@ playtest route and the log check (`tools/log_check.py`): [`docs/test-plan.md`](d
   parked trailer when they have none: it is theirs then.
 
 Settings in `UserData/MelonPreferences.cfg`, section `[TestTrailer]`: `Key` (T; a `Key` left at 0.0.7's N is moved to T
-once), `ProbeKey` (F11), `LitShader` (false: the box wears a plain copy of the car body's material; true: Unity's URP Lit).
+once), `ProbeKey` (F11), `TrailerTools`, `TrailerNights` ("3, 4, 6" – S, M and L), `TrailerRepairKits` ("2, 3, 5"), `LitShader` (false: the box wears a plain copy of the car body's material; true: Unity's URP Lit).
 
 ## History
 
+- **0.0.54** – [`docs/specs/52-copies-ride.md`](docs/specs/52-copies-ride.md) and
+  [`docs/specs/53-author-parts.md`](docs/specs/53-author-parts.md): in co-op the wheels of the trailers a guest sees go
+  up and down; the author's new parts on M and L: the awning's bag, reflectors, windows and hatches, L's rear. Played by
+  the owner and friends in co-op (logs of 11 December 2026).
+- **0.0.53** – [`docs/specs/51-left-block.md`](docs/specs/51-left-block.md): the small trailer's left rear box, black
+  before, takes the trailer's colour. Not played yet.
+- **0.0.52** – [`docs/specs/50-co-op-looks-and-fine-snow.md`](docs/specs/50-co-op-looks-and-fine-snow.md): in co-op the
+  other players see your trailer's livery, and a guest's hitched trailer unfolds at a camp; the snow and the dirt on the
+  trailers are as fine as on the car. Not played yet.
+- **0.0.51** – the trailer's campfire and repair kit can be chosen with the stick beside other mods' icons (RealFuel,
+  TireShop), which it went past. Not played yet.
+- **0.0.50** – [`docs/specs/49-supplies-and-snow.md`](docs/specs/49-supplies-and-snow.md): campfires and repair kits out
+  of the trailer, more of them in a bigger one; snow and rain on a parked trailer, its wheels and spare. Not played yet.
+- **0.0.49** – placing a camp with a trailer by: where no camp can be put only the campfire's circle is red, the ground
+  tent's place the trailer stands for no longer comes back.
+- **0.0.48** – [`docs/specs/48-no-falling-through.md`](docs/specs/48-no-falling-through.md): a parked trailer's body meets
+  the ground, so it neither goes over its axle nor sinks through the terrain, and one found under it is put back; the
+  handbrake takes hold gently of a rolling trailer; the awning without stripes, the roof 20 cm higher; hitched while
+  unfolded it stays unfolded. Not played yet.
+- **0.0.47** – [`docs/specs/47-mudflaps.md`](docs/specs/47-mudflaps.md): the car's own mud flaps, as fitted at the
+  mechanic, hang behind the trailer's wheels and swing; the author's fixed plates are out of the bodies. Not played yet.
+- **0.0.46** – [`docs/specs/46-unfolding.md`](docs/specs/46-unfolding.md): the M and L trailers unfold on the S tent's key
+  – the roof goes up on its canvas, an awning comes out on two legs – and all three have a kitchen that slides out. Not
+  played yet.
+- **0.0.45** – [`docs/specs/45-any-car.md`](docs/specs/45-any-car.md): a tow bar moved away from the car's rear by a
+  cosmetics mod is no longer the hitch; the trailer's colour and dirt never come from a cosmetic; the car's own spare on
+  the seven cars that name it differently; a «car check» line in the log at each hitching. Not played yet.
+- **0.0.44** – [`docs/specs/44-spare-untied.md`](docs/specs/44-spare-untied.md): the trailer's spare wheel always stands
+  upright on its back; it took its turn and size from the car's own spare, so a mod that lays that one in the bed laid
+  the trailer's down too. Not played yet.
+- **0.0.43** – [`docs/specs/43-joint-handbrake.md`](docs/specs/43-joint-handbrake.md): parked, the handbrake is a joint
+  of the physics engine – the trailer stands within about 2 cm and slides only past its tyres' grip (0.0.42's soft springs
+  let it go 0.5–1.5 m down a side slope without a wheel sliding); `JointHandbrake = false` in the preferences brings the
+  springs back. Not played yet.
+- **0.0.42** – [`docs/specs/42-calm-after-unhitch.md`](docs/specs/42-calm-after-unhitch.md): unhitched, the trailer no
+  longer rocks for 8–9 s – for its first 3 s parked a drag against its motion, fading out, none on a rope or above
+  1.5 m/s; the settling line also says its speed at the unhitch, its pitch and roll, and each contact's grip, stick
+  offset and load. Not played yet.
+- **0.0.41** – [`docs/specs/41-settling.md`](docs/specs/41-settling.md): on the owner's Overland Trailers 0.0.40, how a
+  parked trailer settles is in the log – for 60 s after parking and 30 s after a wake or the probe key, every 2 s its path,
+  net move, turns back and which wheel, the jockey wheel or a stand slid – to find the trailer that shakes in place after
+  the unhitch. Not played yet.
+- **0.0.40** – the owner's build: Overland Trailers, the roof tent on the S trailer (`Camp/`, its key «[»). Played by the
+  owner (logs of 8 December 2026).
+- **0.0.39** – the owner's build: the trailers' liveries, from the catalogue shared with TrailerLiveries
+  (`src/TrailerLiveries`).
 - **0.0.38** – [`docs/specs/40-map-icon-size.md`](docs/specs/40-map-icon-size.md): the map icon is as big on the screen
   as the game's icons beside it, measured from their round backgrounds (it was some 2.5 times as big, at the map icon
   prefab's own size). Not played yet.

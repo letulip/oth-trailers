@@ -110,6 +110,15 @@ namespace TestTrailer
             return material;
         }
 
+        // How fine the snow and the dirt lie on it (SnowScale)
+        private static readonly int TilingOffset = Shader.PropertyToID("_Tiling_Offset");
+
+        public static void SetSnowScale(Material material, (float x, float y, float z, float w) v)
+        {
+            if (material != null && material.HasProperty(TilingOffset))
+                material.SetVector(TilingOffset, new Vector4(v.x, v.y, v.z, v.w));
+        }
+
         public static void SetColour(Material material, Color colour)
         {
             for (int i = 0; i < Colours.Length; i++)
@@ -460,33 +469,47 @@ namespace TestTrailer
             return $"the model's baked map ({texture.width}×{texture.height})";
         }
 
+        public static void SetNoAo(Material material)
+        {
+            if (material != null && material.HasProperty(AoTextureId))
+                material.SetTexture(AoTextureId, Texture2D.whiteTexture);
+        }
+
         public static void SetMask(Material material, MaskKind kind)
         {
             if (material != null && material.HasProperty(Mask))
                 material.SetTexture(Mask, MaskTexture(kind));
         }
 
-        // The car's largest drawn mesh under Parts: its body
+        // The car's largest drawn mesh under Parts: its body – its cosmetics left out (spec 45: one a mod had made bigger
+        // would give the trailer its colour and dirt), unless nothing else is drawn there
         internal static MeshRenderer BodyRenderer(Transform root)
         {
             var parts = root.Find("Parts");
             if (parts == null)
                 return null;
-            MeshRenderer best = null;
-            float most = -1f;
+            MeshRenderer best = null, cosmetic = null;
+            float most = -1f, mostCosmetic = -1f;
+            var cosmetics = Measure.CosmeticParts(root);
             foreach (var renderer in parts.GetComponentsInChildren<MeshRenderer>(false))
             {
                 if (renderer == null || !renderer.enabled)
                     continue;
                 var e = renderer.bounds.extents;
                 float volume = e.x * e.y * e.z;
-                if (volume > most)
+                bool own = cosmetics == null || !renderer.transform.IsChildOf(cosmetics);
+                if (own && volume > most)
                 {
                     most = volume;
                     best = renderer;
                 }
+                else if (!own && volume > mostCosmetic)
+                {
+                    mostCosmetic = volume;
+                    cosmetic = renderer;
+                }
             }
-            return best;
+            return best ?? cosmetic;
         }
 
         // A line on the screen, the game's own notification

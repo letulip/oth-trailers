@@ -54,6 +54,26 @@ line that proves it was played (`tools/log_check.py LOG --route` lists them seen
 | H7 | Stand the car across a slope where it leans 25–35°, press **T**. | The trailer appears behind the car (refused only past 40°). |
 | H8 | Right after starting the game, the first trailer of the run: **T** (on the beta too). | It stays on the car, even if the game stops for seconds as it is built; the log has «build: … the first of this run, N ms: …» with the slowest steps first. |
 | H5 | Back until «T – hitch» shows, press **T**. | Hitched again, no jump of car or trailer. |
+| H9 | Park on flat ground and on a slope (**T**), stand by 60 s; if it shakes or slides, press **F11** at once. | It stands still within a second or two, no rocking to the sides; the log has «calmed» in the first lines and «settling: done after 60 s … first asleep at +…» and, if it moved, «settling: +… turns back … slid: …» lines, the mark's line after F11. |
+| H10 | Park across a steep side slope and on a nose-down slope; then push the parked trailer with the car; then put a winch rope on it and pull. | It stays within a few cm on the slope and is pushed or pulled only by a real force, staying where it was left; the log has «handbrake: a joint holds it», the settling lines a «joint» under a few cm, «the joint let go: a rope pulls it» on the rope. With `JointHandbrake = false` it behaves as 0.0.42. |
+| H11 | With a mod that moves cosmetics, lay the car's rear spare down in its bed, then **T**. | The trailer's spare stands upright on its back, the outer face out; the log has «upright on the trailer, its pose on the car not read». |
+| H12 | On each car new to the trailer: **T**, a minute with turns and reversing, **T**, back up, **T**. | It hangs on the car's rear, upright and calm; the log has «car check: all as it should be». |
+| H13 | With a mod that moves cosmetics, move the fitted tow bar into the bed, then **T**. | The trailer hangs on the car's rear, not in the bed; the log has «moved by a mod, not used». |
+| H14 | With the trailer hitched, fit a tow bar or other tyres at the mechanic. | What the coupling does; **T** twice puts it right. |
+| H15 | Park M, then L, on level ground and press **[**; press it again. | The roof goes up on its canvas, the drawer slides out, the awning comes out and its legs reach the ground; all of it back the same way; the log has «unfolding». |
+| H16 | The same on a slope, beside a tree, and with a livery on. | The legs reach the ground or the game says why it will not open; the lid and the hatch wear the livery. |
+| H17 | S: **[**. | The tent as before, and the front box on the right side slides out with a kitchen. |
+| H18 | Fit mud flaps at the mechanic, **T**; drive over bumps; change them with the trailer hitched; take them off. | The same flaps behind the trailer's wheels, swinging, clear of the tyres; changed and gone with the car's; the log has «mud flaps:». |
+| H19 | Park on a steep slope, pull the trailer with the winch, let go of the rope; do it again nose up the slope. | It stops or slides, never over its axle or into the ground; the log has «taking hold over 1.5 s» and no «put back where it last stood». |
+| H20 | Unfold a parked M or L, hitch it, drive off. | It stays unfolded on the hitch and folds as it drives off; the livery is on it at once. |
+| H21 | Park the trailer, let it snow, the car beside it. | Body, wheels and spare go white with the car; the log has «parked in the weather». |
+| H22 | The tools screen with the trailer hitched, then parked by the car: the campfire, the repair kit. | The icons after the game's tools with their numbers; each use takes one off, the car's own tools stay; the log has «trailer tools:». |
+| H23 | Use up the repair kits, press again; drive to a point of interest. | Dimmed, and the game says why; restocked there. |
+| H24 | Two players on 0.0.52 or later: change the livery («]»), hitched and parked. | Each sees the other's. |
+| H25 | Two players on 0.0.54: the guest tows over bumps and follows the host's trailer. | The wheels of both go up and down on the guest's screen. |
+| H26 | M and L, every livery, folded and unfolded. | The awning's bag, reflectors, windows and doors are there; the livery goes on over doors and hatches. |
+| H25 | A guest with its trailer hitched, at a camp. | Unfolds on both screens; no ground tent for that player. |
+| H26 | Snow and mud on S, M and L beside the car. | Patches of one size. |
 
 ### Driving (8 min)
 

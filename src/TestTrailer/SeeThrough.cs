@@ -17,6 +17,8 @@ namespace TestTrailer
         private static bool _told, _broken;
         private static double _nextCar;
         private static Rig _rig;
+        private static Func<GlobalCapsuleMask, Transform> _playerPosition;
+        private static Func<GlobalCapsuleMask, float> _capsuleRadius;
 
         public static void Apply(HarmonyLib.Harmony harmony)
         {
@@ -31,11 +33,15 @@ namespace TestTrailer
                 // 0.0.36: the beta of December 2026 has no playerPos / capsuleRadius (its capsule comes from the car's root
                 // and body bounds, SetCar); calling them would throw from inside the game's Update every frame – the
                 // patch is put only where the game still has them
-                if (AccessTools.Property(typeof(GlobalCapsuleMask), "playerPos") == null || AccessTools.Property(typeof(GlobalCapsuleMask), "capsuleRadius") == null)
+                var position = AccessTools.PropertyGetter(typeof(GlobalCapsuleMask), "playerPos");
+                var radius = AccessTools.PropertyGetter(typeof(GlobalCapsuleMask), "capsuleRadius");
+                if (position == null || radius == null)
                 {
                     MelonLogger.Msg("Test Trailer: see-through: this game's GlobalCapsuleMask has no playerPos / capsuleRadius (the December 2026 beta: its capsule from the car's body) – not patched, trees fade for the car only");
                     return;
                 }
+                _playerPosition = position.CreateDelegate<Func<GlobalCapsuleMask, Transform>>();
+                _capsuleRadius = radius.CreateDelegate<Func<GlobalCapsuleMask, float>>();
                 harmony.Patch(method, postfix: new HarmonyMethod(typeof(SeeThroughPatch), nameof(Postfix)));
                 MelonLogger.Msg("Test Trailer: see-through: GlobalCapsuleMask.Update patched (the trees' see-through capsule stretched over a hitched trailer, spec 38)");
             }
@@ -83,7 +89,10 @@ namespace TestTrailer
         {
             try
             {
-                if (!__instance.IsActive || __instance.cameraPos == null || __instance.playerPos == null)
+                if (!__instance.IsActive || __instance.cameraPos == null)
+                    return;
+                var player = _playerPosition(__instance);
+                if (player == null)
                     return;
                 var rig = Mine();
                 var root = rig?.Root;
@@ -93,8 +102,8 @@ namespace TestTrailer
                 var front = Rig.N(root.TransformPoint(Rig.U(l.BodyCentre + new N3(0f, 0f, l.BodySize.Z / 2f))));
                 var back = Rig.N(root.TransformPoint(Rig.U(l.BodyCentre - new N3(0f, 0f, l.BodySize.Z / 2f))));
                 var camera = Rig.N(__instance.cameraPos.position);
-                var car = Rig.N(__instance.playerPos.position);
-                float radius = __instance.capsuleRadius;
+                var car = Rig.N(player.position);
+                float radius = _capsuleRadius(__instance);
                 var (far, r) = SeeThroughLogic.Cover(camera, car, radius, front, back, l.BodySize.X / 2f);
                 Shader.SetGlobalVector(BPos, new Vector4(far.X, far.Y, far.Z, 0f));
                 Shader.SetGlobalFloat(Radius, r);

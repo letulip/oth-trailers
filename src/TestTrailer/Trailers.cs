@@ -32,6 +32,22 @@ namespace TestTrailer
         public static string Profile { get; private set; }
         public static string Map { get; private set; } = "?";
 
+        internal static Rig OwnRig => Coop.Seat == Seat.Guest ? Ghosts.Own : _mine?.Rig;
+
+#if TRAILER_TENT
+        internal static IEnumerable<(Rig rig,int owner)> CampRigs()
+        {
+            if (Coop.Seat == Seat.Guest)
+            {
+                foreach(var pair in Ghosts.CampRigs()) yield return pair;
+                yield break;
+            }
+            if(_mine?.Rig != null) yield return (_mine.Rig,_mine.Owner);
+            foreach(var keeper in Guests.Values)
+                if(keeper.Rig != null) yield return (keeper.Rig,keeper.Owner);
+        }
+#endif
+
         public static Keeper Mine => _mine ??= new Keeper(Cars.Local, "", true, Look.Say);
 
         // --- the keys -------------------------------------------------------------------------------------------------

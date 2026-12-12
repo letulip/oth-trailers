@@ -30,6 +30,15 @@ namespace TestTrailer
         private static bool _hinted;
 
         // This player's own parked trailer as drawn here, or null
+        internal static Rig Own => Coop.Me < 0 ? null : Drawn.Values.FirstOrDefault(g => g.Item?.Owner == Coop.Me)?.Rig;
+
+#if TRAILER_TENT
+        internal static IEnumerable<(Rig rig,int owner)> CampRigs()
+        {
+            foreach(var g in Drawn.Values)
+                if(g.Item!=null && g.Rig!=null) yield return (g.Rig,g.Item.Owner);
+        }
+#endif
         public static Rig OwnParked
         {
             get
@@ -195,6 +204,7 @@ namespace TestTrailer
                 try
                 {
                     ghost.Rig.DrawGhost();
+                    ghost.Rig.Weather(Cars.OfPlayer(ghost.Item.Owner));
                     if (ghost.Item.Owner == Coop.Me && !ghost.Item.Parked)
                         ownHitched = ghost.Item;
                 }

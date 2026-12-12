@@ -7,7 +7,7 @@ Run inside Blender (5.x), a size at a time:
 
 What it does (docs/specs/14-three-models.md):
 - drops what the bench draws itself: the wheels, hubs, axles and leaf springs, the chassis, the A-frame and the coupler,
-  the jockey wheel and its clamp, the spare wheels (the car's own wheel is drawn in their places, kept as points), and the
+  the jockey wheel and its clamp, the mud flaps (the car's own hang there), the spare wheels (the car's own wheel is drawn in their places, kept as points), and the
   author's cutters (CUT_*);
 - the number plate (108 000 triangles) becomes a plain box of its size; the gas bottle and the jerry cans are decimated
   to 1200-1500 triangles;
@@ -65,7 +65,7 @@ WELLS = {"M": ("Material.004", [
     ((1.9, -0.2, 1.4), (2.26, -0.2, 1.4), (2.26, -0.13, 1.6), (1.9, -0.13, 1.6)),
 ])}.get(size)
 DROP = re.compile(r"(AxleAssembly|SuspensionVisuals|WheelPivot_[LR]|TrailerAxle|WHEEL_HUB_\w+|RIM_\w+|TYRE_\w+|LEAFSPRING_\w+|"
-                  r"CHASSIS_MAIN|TONGUE_[\w ]+|HITCH_COUPLER|Jockey[\w ]+|CUT_\w+)(\.\d+)?$")
+                  r"CHASSIS_MAIN|TONGUE_[\w ]+|HITCH_COUPLER|Jockey[\w ]+|CUT_\w+|MUDFLAP_\w+)(\.\d+)?$")
 DECIMATE = ((re.compile(r"GASBOTTLE_ACTUAL"), 1500), (re.compile(r"JERRYCAN_ACTUAL"), 1200))
 BOX = re.compile(r"CA Lic Plate")
 HULL = re.compile(rf"({M['hull']})$")
