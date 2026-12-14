@@ -262,7 +262,7 @@ namespace TestTrailer
                 return;
             }
             float speed = car.Speed(out _);
-            bool ready = reach.Across <= Keeper.HitchAcross && reach.Height <= own.HitchHeightLimit && Math.Abs(reach.Yaw) <= Keeper.HitchYaw &&
+            bool ready = reach.Across <= Mod.HitchReachHere && reach.Height <= own.HitchHeightLimit && Math.Abs(reach.Yaw) <= Keeper.HitchYaw &&
                          !float.IsNaN(speed) && speed < Keeper.HitchSpeed;
             if (ready && !_hinted)
             {
@@ -271,7 +271,7 @@ namespace TestTrailer
                                 $"{reach.Height:0.00} m in height – «{Mod.Key.Value} – hitch» (the host checks again on T)");
                 Look.Say($"{Mod.Key.Value} – hitch");
             }
-            else if (!ready && (reach.Across > 2f * Keeper.HitchAcross || reach.Height > 2f * own.HitchHeightLimit))
+            else if (!ready && (reach.Across > 2f * Mod.HitchReachHere || reach.Height > 2f * own.HitchHeightLimit))
                 _hinted = false;
         }
     }

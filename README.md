@@ -9,11 +9,11 @@ What comes next, in order: [`docs/specs/`](docs/specs/README.md).
 How a version is checked – the gate (`tools/check.py`), the unit tests without the game (`tests/TestTrailer.Tests`), the
 playtest route and the log check (`tools/log_check.py`): [`docs/test-plan.md`](docs/test-plan.md).
 
-## What it does (0.0.54)
+## What it does (0.0.55)
 
 - **T** puts a trailer behind the car you drive, alone or in co-op, only with the car
   standing, upright and with room behind it. **T** again with the car standing unhitches it and parks it where it
-  stands; backing up until the car's hitch is within 0.2 m of the coupling (and 0.25 m in height), under 1 m/s, shows
+  stands; backing up until the car's hitch is within `HitchReach` of the coupling (0.3 m by default; and 0.25 m in height), under 1 m/s, shows
   «T – hitch», and **T** hitches it again – any car may. **Shift+T** the next size, rebuilt in place (hitched or
   parked). **Ctrl+T** removes your trailer (asked twice within 3 s). **F11** writes the probe into the log again. The
   keys work only while driving (the game binds T only in its UI map). One trailer per player.
@@ -74,10 +74,28 @@ playtest route and the log check (`tools/log_check.py`): [`docs/test-plan.md`](d
   parked trailer when they have none: it is theirs then.
 
 Settings in `UserData/MelonPreferences.cfg`, section `[TestTrailer]`: `Key` (T; a `Key` left at 0.0.7's N is moved to T
-once), `ProbeKey` (F11), `TrailerTools`, `TrailerNights` ("3, 4, 6" – S, M and L), `TrailerRepairKits` ("2, 3, 5"), `LitShader` (false: the box wears a plain copy of the car body's material; true: Unity's URP Lit).
+once), `ProbeKey` (F11), `HitchReach` (0.3: how far across, in metres, the ball may be from the coupling for T to hitch, 0.1 to 1; in co-op each player's own, told to the host), `TrailerTools`, `TrailerNights` ("3, 4, 6" – S, M and L), `TrailerRepairKits` ("2, 3, 5"), `LitShader` (false: the box wears a plain copy of the car body's material; true: Unity's URP Lit).
 
 ## History
 
+- **0.0.55** – [`docs/specs/54-reach-and-turning-over.md`](docs/specs/54-reach-and-turning-over.md): the hitch's reach
+  across is a setting, `HitchReach` (0.3 m by default, 0.1 to 1 m; 0.0.54 had 0.2 fixed); a hitched trailer comes off only when the car or the
+  trailer lies on its side or roof, not when either is pitched steeply.
+  [`docs/specs/55-out-of-the-hill.md`](docs/specs/55-out-of-the-hill.md): a trailer under the terrain or inside a rock
+  is put onto the ground on top; such a place is never kept to go back to; a righting place where the wheels' own rays
+  find ground far lower (an edge) is refused.
+  [`docs/specs/56-tools-row-start.md`](docs/specs/56-tools-row-start.md): with every tool slot empty, the stick on the
+  tools screen starts on the first icon of the row (the game chose none), so the chains, the jerry can and the
+  trailer's tools can be reached.
+  [`docs/specs/57-no-unhitch-right-after-hitch.md`](docs/specs/57-no-unhitch-right-after-hitch.md): T within 1.5 s of
+  hitching keeps the trailer hitched (the press after the one that hitched it).
+  [`docs/specs/58-chinese.md`](docs/specs/58-chinese.md): the lines on the screen and the settings' comments in
+  Simplified Chinese while the game is (our first draft, the translator's sheet «Overland Trailers»).
+  [`docs/specs/59-cliff-falls.md`](docs/specs/59-cliff-falls.md): off a cliff a trailer lands below instead of coming
+  back on top, is never put back into a car, and stays on a car nosing past vertical or hanging on its winch (the owner's
+  Latest (109).log). Played by the owner alone (Latest (109).log, Latest (112).log) and in co-op (13 December 2026):
+  the cliff, the winch, T after hitching, the 0.3 m reach and the empty tools row as above; not played: another
+  `HitchReach`, a trailer inside a hill (55), Chinese (58), a car nosing off a cliff with the trailer staying on.
 - **0.0.54** – [`docs/specs/52-copies-ride.md`](docs/specs/52-copies-ride.md) and
   [`docs/specs/53-author-parts.md`](docs/specs/53-author-parts.md): in co-op the wheels of the trailers a guest sees go
   up and down; the author's new parts on M and L: the awning's bag, reflectors, windows and hatches, L's rear. Played by

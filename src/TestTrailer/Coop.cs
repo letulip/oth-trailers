@@ -26,6 +26,7 @@ namespace TestTrailer
     //   every player: v=1;p=<PlayerRef.Raw>;want=<S|M|L>;act=<T>,<ST>,<CT>   – the size it wants and a counter of its
     //                 presses of each key (T, Shift+T, Ctrl+T), so the host acts on each press once, none merged
     //                 [roof=<0|1>: its trailer unfolded;] [paint=<size>:<livery>,…: the liveries it chose (PaintNames)]
+    //                 [reach=<metres>: how far across it hitches, its HitchReach (spec 54); not told: the default, 0.3]
     //   the host adds: host=1;t=<id>:<size>:<owner raw>:<car network id>|<id>:<size>:<owner raw>:0:<x>,<y>,<z>,<yaw>,<pitch>,<roll>|…
     //                 (hitched: the car's NetworkId.Raw; parked: the ground point under the coupling and Unity's Euler
     //                 angles) and say=<raw>:<n>:<text>|… – what the host's checks say to that player (a refusal, «Trailer M
@@ -44,6 +45,10 @@ namespace TestTrailer
 #endif
         // The liveries the other players chose, by player and size (0.0.52)
         private static readonly Dictionary<int, Dictionary<string, string>> Paints = new();
+        // How far across each player hitches (spec 54), as it told the room; not told: the default, 0.3 m
+        private static readonly Dictionary<int, float> Reaches = new();
+
+        public static float ReachOf(int raw) => Reaches.TryGetValue(raw, out float metres) ? metres : HitchReach.Default;
 
         // What livery another player's trailer of that size wears, or null: not told
         public static string PaintOf(int raw, string size) =>
@@ -229,6 +234,7 @@ namespace TestTrailer
             _told = _toldShape = null;
             Claims.Clear();
             Paints.Clear();
+            Reaches.Clear();
 #if TRAILER_TENT
             TentUp.Clear();
             TentPeers.Clear();
@@ -242,6 +248,7 @@ namespace TestTrailer
 #if TRAILER_TENT
             text.Append(TrailerCamp.LocalUp ? ";roof=1" : ";roof=0");
 #endif
+            text.Append(";reach=").Append(HitchReach.Write(Mod.HitchReachHere));
             string paint = TrailerLiveries.Finishes.Chosen;
             if (paint.Length > 0)
                 text.Append(";paint=").Append(paint);
@@ -355,6 +362,8 @@ namespace TestTrailer
             // a player who left keeps the livery heard last: its trailer may still stand here
             foreach (var (player, _, _, fields) in heard)
                 Paints[player] = PaintNames.Read(fields.TryGetValue("paint", out var paint) ? paint : null);
+            foreach (var (player, _, _, fields) in heard)
+                Reaches[player] = fields.TryGetValue("reach", out var reach) ? HitchReach.Read(reach) : HitchReach.Default;
             foreach (var raw in new List<int>(Claims.Keys))
                 if (!actors.Contains(Claims[raw]))
                     Claims.Remove(raw);

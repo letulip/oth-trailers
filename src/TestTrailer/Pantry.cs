@@ -6,6 +6,7 @@ using Il2CppInterop.Runtime;
 using Il2CppTMPro;
 using MelonLoader;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 using Operation = Il2Cpp.ContextUIAvailableToolsPanel.UsableItemsOperation;
 
@@ -125,7 +126,11 @@ namespace TestTrailer
             string size = Trailer.OwnRig?.Preset.Name;
             int left = Left(camp, size);
             MelonLogger.Msg($"Test Trailer: trailer tools: a {(camp ? "campfire" : "repair kit")} out of the {size ?? "?"}, {left} left");
-            Look.Say(camp ? $"Trailer: {left} {(left == 1 ? "night" : "nights")} left" : $"Trailer: {left} repair {(left == 1 ? "kit" : "kits")} left");
+            // whole sentences, so tools/check.py finds each in the Chinese table (spec 58)
+            if (camp)
+                Look.Say(left == 1 ? $"Trailer: {left} night left" : $"Trailer: {left} nights left");
+            else
+                Look.Say(left == 1 ? $"Trailer: {left} repair kit left" : $"Trailer: {left} repair kits left");
         }
 
         // The game cleans this player's car at a point of interest or a cabin, and refills its tools with it
@@ -188,7 +193,9 @@ namespace TestTrailer
             }
             try
             {
-                if (!Shown(__instance, true) && !Shown(__instance, false))
+                // spec 56: this player's car's panel on the tools screen, with or without our icons – the stick's row for
+                // every mod's icons, and a start for it when the game chose none
+                if (!Own(__instance) || __instance.GetComponentInParent<CarHealthUI>() != null)
                     return;
                 Link(__instance);
                 _link = __instance;
@@ -293,7 +300,8 @@ namespace TestTrailer
                 }
                 if (Left(icon.Camp, size) <= 0)
                 {
-                    Look.Say($"No {(icon.Camp ? "nights" : "repair kits")} left in the trailer: restocked at points of interest and cabins");
+                    Look.Say(icon.Camp ? "No nights left in the trailer: restocked at points of interest and cabins"
+                                       : "No repair kits left in the trailer: restocked at points of interest and cabins");
                     return;
                 }
                 if (!icon.Camp && icon.Panel.carDamageSystem == null)
@@ -390,7 +398,30 @@ namespace TestTrailer
                 }
                 row[i].navigation = nav;
             }
-            Tell("row", $"trailer tools: the row the stick goes along: {string.Join(" | ", names)}");
+            if (row.Count > 0)
+                Tell("row", $"trailer tools: the row the stick goes along: {string.Join(" | ", names)}");
+            Start(row, names);
+        }
+
+        // Spec 56: the game puts the stick on the first tool in the car's slots (ContextUIAvailableToolsPanel.Initialize, the
+        // beta of 5 December 2026: EventSystem.SetSelectedGameObject on the first of the slots that hold an item) – and on
+        // nothing when every slot is empty. Then the stick could not reach the chains, the jerry can or the trailer's
+        // campfire and repair kit (a friend's report, 13 December 2026). Nothing chosen, or a choice that went dark: the
+        // first icon of the row
+        private static void Start(List<UIButtonSelector> row, List<string> names)
+        {
+            // only on the open tools screen: the panel is filled again when a slot changes, also while driving
+            if (row.Count == 0 || !row[0].gameObject.activeInHierarchy)
+                return;
+            var events = EventSystem.current;
+            if (events == null)
+                return;
+            var chosen = events.currentSelectedGameObject;
+            var selectable = chosen != null ? chosen.GetComponent<Selectable>() : null;
+            if (selectable != null && chosen.activeInHierarchy && selectable.isActiveAndEnabled && selectable.IsInteractable())
+                return;
+            events.SetSelectedGameObject(row[0].gameObject);
+            MelonLogger.Msg($"Test Trailer: trailer tools: the stick had nothing to start from ({(chosen == null ? "nothing chosen: no tool in the car's slots" : $"'{chosen.name}' can no longer be chosen")}): put on '{names[0]}'");
         }
 
         // The frame after a panel was filled, once more: whatever was linked anew meanwhile

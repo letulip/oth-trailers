@@ -100,11 +100,14 @@ namespace TestTrailer
 
         private const double StandFor = 2.0, AskAgain = 3.0, SaveEvery = 30.0;
         // in height: Rig.HitchHeightLimit (spec 31)
-        public const float HitchAcross = 0.2f, HitchSpeed = 1f, HitchYaw = 60f;
+        public const float HitchSpeed = 1f, HitchYaw = 60f;
+        // spec 54: across, this player's own HitchReach (a guest's as it told the host)
+        private float HitchAcross => Local ? Mod.HitchReachHere : Coop.ReachOf(Owner);
         private int _size;
         private Rig _rig;
         private Record _record;
         private bool _loaded, _hinted;
+        private double _hitchedAt = -10.0;
         private double _standingSince = -1.0, _removeAsked = -10.0, _nextSave, _nextHint;
         private (IntPtr pointer, int instance) _standingCar;
         private bool _loadFailTold;
@@ -273,8 +276,21 @@ namespace TestTrailer
             Notify("Trailer removed");
         }
 
+        // every hitch goes through here: the time it hitched is what spec 57's guard counts from
+        private void Hitched(Preset preset)
+        {
+            _hitchedAt = Now;
+            Notify($"Trailer {preset.Name} hitched");
+        }
+
         private void Unhitch(Car car)
         {
+            if (UnhitchGuard.Holds(Now, _hitchedAt))
+            {
+                MelonLogger.Msg($"Test Trailer: {Tag}not unhitched: T {Now - _hitchedAt:0.00} s after it hitched (under {UnhitchGuard.Seconds:0.0} s: the press after the one that hitched it, spec 57) – kept hitched");
+                Notify($"Trailer {_rig.Preset.Name} hitched");
+                return;
+            }
             if (!car.Stands(out float speed, out string how))
             {
                 MelonLogger.Msg($"Test Trailer: {Tag}not unhitched: the car is moving ({(float.IsNaN(speed) ? "speed unknown" : $"{speed:0.00} m/s")} from {how})");
@@ -323,7 +339,7 @@ namespace TestTrailer
             if (reach.Across > HitchAcross || reach.Height > heightLimit || Math.Abs(reach.Yaw) > HitchYaw)
             {
                 MelonLogger.Msg($"Test Trailer: {Tag}not hitched: '{car.Name}''s hitch {reach.Across:0.00} m across and {reach.Height:0.00} m in height from the coupling " +
-                                $"(within {HitchAcross} / {heightLimit:0.00} m wanted: in height the drawbar's {HitchLogic.PitchDegrees:0}° over {Math.Abs(_rig.Layout.AxleZ):0.00} m to the axle), {reach.Yaw:0}° to the trailer (within {HitchYaw:0}°)");
+                                $"(within {HitchAcross:0.00} / {heightLimit:0.00} m wanted: in height the drawbar's {HitchLogic.PitchDegrees:0}° over {Math.Abs(_rig.Layout.AxleZ):0.00} m to the axle), {reach.Yaw:0}° to the trailer (within {HitchYaw:0}°)");
                 if (Math.Abs(reach.Yaw) > HitchYaw)
                     Notify("Turn the car in line with the trailer to hitch");
                 else
@@ -366,7 +382,7 @@ namespace TestTrailer
                 _record ??= NewRecord(preset);
                 _record.Parked = false;
                 Put(null, $"hitched again by '{car.Name}'");
-                Notify($"Trailer {preset.Name} hitched");
+                Hitched(preset);
                 return;
             }
             // Its own place has no ground (stuck in something): hitched behind the car as a new T puts one (spec 16)
@@ -383,7 +399,7 @@ namespace TestTrailer
                         _record.Parked = false;
                         Put(null, $"hitched by '{car.Name}' as a new one: its own place had no ground");
                         MelonLogger.Msg($"Test Trailer: {Tag}hitched behind '{car.Name}' as a new T would: its own place had no ground ({refusal})");
-                        Notify($"Trailer {preset.Name} hitched");
+                        Hitched(preset);
                         return;
                     }
                     MelonLogger.Msg($"Test Trailer: {Tag}not hitched behind '{car.Name}' as a new one either: {freshRefusal}");
@@ -1276,7 +1292,7 @@ namespace TestTrailer
             _record ??= NewRecord(preset);
             _record.Size = preset.Name;
             _record.Parked = false;
-            Notify($"Trailer {preset.Name} hitched");
+            Hitched(preset);
         }
 
         // Shift+T on a parked trailer: the next size built parked where this one stands

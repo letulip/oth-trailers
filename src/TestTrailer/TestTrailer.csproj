@@ -57,6 +57,7 @@
     <Reference Include="$(Il2CppAssemblies)/Unity.RenderPipelines.Universal.Runtime.dll" Private="false" />
     <Reference Include="$(Il2CppAssemblies)/UnityEngine.UI.dll" Private="false" />
     <Reference Include="$(Il2CppAssemblies)/Unity.TextMeshPro.dll" Private="false" />
+    <Reference Include="$(Il2CppAssemblies)/Unity.Localization.dll" Private="false" />
     <Reference Include="$(Il2CppAssemblies)/UnityEngine.UIModule.dll" Private="false" />
     <Reference Include="$(Il2CppAssemblies)/Il2CppJBooth.MicroSplat.Core.dll" Private="false" />
   </ItemGroup>

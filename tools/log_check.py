@@ -232,7 +232,38 @@ def analyse(path):
                f"(the largest {lamp_max['tail']:.2f}/{lamp_max['brake']:.2f}/{lamp_max['reverse']:.2f}); "
                f"lamps lines {sum(1 for l in lines if re.search(TT + r'lamps: ', l))}")
     out.extend(perf_summary(lines))
+    out.extend(corrections_summary(lines))
     return out, text
+
+
+# A guest's own car corrected (Ghosts.Corrections): towing each size against the baseline without a trailer, moving at
+# 5 km/h or more. Whether the trailer's pull, unknown to the guest's prediction, adds corrections is read here.
+CORRECTED = re.compile(r"guest: (?:towing (?P<size>\w) behind '[^']*'|'[^']*') \((?P<kmh>[\d.]+) km/h\); own car corrected (?P<n>\d+) times"
+                       r".*? in the last (?P<s>\d+) s in (?P<frames>\d+) frames.*?the largest (?P<largest>[\d.]+) m")
+
+
+def corrections_summary(lines):
+    rows = [m for l in lines for m in [CORRECTED.search(l)] if m]
+    if not rows:
+        return ["guest corrections: none (not a guest, or a version without the count)"]
+    groups = {}
+    for m in rows:
+        if float(m.group("kmh")) < 5:
+            continue
+        groups.setdefault(f"towing {m.group('size')}" if m.group("size") else "no trailer", []).append(m)
+    if not groups:
+        return ["guest corrections: none while moving"]
+    out = ["guest corrections, own car moving at 5 km/h or more (more than 5 cm off its path):"]
+    for key in sorted(groups, key=lambda k: (k != "no trailer", k)):
+        ms = groups[key]
+        n = sum(int(m.group("n")) for m in ms)
+        s = sum(int(m.group("s")) for m in ms)
+        frames = sum(int(m.group("frames")) for m in ms)
+        largest = sorted(float(m.group("largest")) for m in ms)
+        thin = " – too little to compare (under 5 min)" if s < 300 else ""
+        out.append(f"  {key}: {s} s, {n / max(s, 1):.2f} a second, {pct(n, frames)} of the judged frames; the largest a line median "
+                   f"{largest[len(largest) // 2]:.2f} m, at most {largest[-1]:.2f} m{thin}")
+    return out
 
 
 # spec 37: the 10 s frame-rate lines, the windows with a trailer against those without, by the game's mode

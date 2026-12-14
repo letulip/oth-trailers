@@ -396,9 +396,8 @@ namespace TestTrailer
             if (jointed && !Layout.StepFits)
             {
                 float over = Math.Abs(Layout.Step) - Layout.MaxStep;
-                string way = Layout.Step > 0f ? "high" : "low";
                 refusal = $"the hitch is {Math.Abs(Layout.Step):0.00} m {(Layout.Step > 0f ? "over" : "under")} the drawbar's line, {over:0.00} m more than the Z's {Layout.MaxStep} m";
-                say = $"The hitch is {over:0.00} m too {way} for this trailer";
+                say = Layout.Step > 0f ? $"The hitch is {over:0.00} m too high for this trailer" : $"The hitch is {over:0.00} m too low for this trailer";
                 return false;
             }
             string tireHow = Tire();
@@ -884,7 +883,7 @@ namespace TestTrailer
             // height is under it (0.0.11 kept a pose taken while the world was going, 2 m under the ground)
             if (_place.Search && !_place.Ghost)
             {
-                if (FromAbove(origin, placed, out var above, out var aboveRot, out string aboveHow))
+                if (FromAbove(origin, placed, out var above, out var aboveRot, out string aboveHow, lift: true))
                 {
                     origin = above;
                     placed = aboveRot;
@@ -3267,19 +3266,19 @@ namespace TestTrailer
                 return "the car is gone";
             if (_overload >= OverloadSeconds)
                 return $"the hitch force stayed over {OverloadTimes} times the trailer's weight ({OverloadTimes * Preset.Mass * _gravity / 1000f:0.0} kN) for {OverloadSeconds} s";
-            // spec 32: only falling – sitting on its belly on a rock it stays on the car
-            if (Stranded.Falling(_noGround, Body.linearVelocity.y))
+            // spec 32: only falling – sitting on its belly on a rock it stays on the car; spec 59: and with no ground under it
+            // at all (off a cliff with the car it falls onto the ground below, on the ball)
+            if (Stranded.Falling(_noGround, Body.linearVelocity.y) && !LongGround(N(Body.worldCenterOfMass), out _))
                 return $"no wheel on the ground for {NoGroundSeconds} s, falling ({-Body.linearVelocity.y:0.0} m/s down)";
             var car = Q(_carRoot.rotation);
             var trailer = Q(_go.transform.rotation);
-            float yaw = Math.Abs(Yaw(car, trailer));
-            if (yaw > Jackknife)
+            if (TurnOver.Yaw(car, trailer, out float yaw) && yaw > Jackknife)
                 return $"jackknifed ({yaw:0}° between car and trailer, past the soft stop at {YawSoftFrom:0}°)";
-            float trailerTilt = Tilt(trailer), carTilt = Tilt(car);
-            if (trailerTilt > MaxTilt)
-                return $"the trailer turned over ({trailerTilt:0}° off upright)";
-            if (carTilt > MaxTilt)
-                return $"the car turned over ({carTilt:0}° off upright)";
+            // spec 54: on its side or its roof, not pitched however steeply (0.0.54: any 60° off upright)
+            if (TurnOver.Over(trailer, out string trailerHow))
+                return $"the trailer turned over ({trailerHow})";
+            if (TurnOver.Over(car, out string carHow))
+                return $"the car turned over ({carHow})";
             float drop = _carRoot.TransformPoint(U(_hitchCar)).y - _go.transform.position.y;
             if (drop > MaxDrop)
                 return $"the trailer's coupling fell {drop:0.0} m below the car's hitch";
@@ -3321,7 +3320,7 @@ namespace TestTrailer
             float tilt = Tilt(Q(Body.rotation));
             if (UnderGround(out string under) && Rescue(under))
                 return null;
-            if (tilt < MaxTilt && _noGround <= 0f && !_asleep)
+            if (tilt < MaxTilt && _noGround <= 0f && !_asleep && OpenSky(now3 + N3.Transform(new N3(0f, Layout.Ground, 0f), Q(Body.rotation))))
             {
                 _groundedAt = now3;
                 _groundedRot = Q(Body.rotation);
@@ -3338,11 +3337,16 @@ namespace TestTrailer
                 return null;
             }
             float y = Body.position.y;
-            if ((y < _lastGroundY - MaxDrop || Stranded.Falling(_noGround, Body.linearVelocity.y)) && Rescue($"fell through the ground ({_lastGroundY - y:0.0} m below where it last stood)"))
+            // spec 59: falling is rescued only with no ground under it at all; off a cliff onto the ground below it lands
+            // there (0.0.55 before put it back on top: 4 times in Latest (109).log, 13.6 m and the like over the ground below)
+            bool falling = Stranded.Falling(_noGround, Body.linearVelocity.y) && !LongGround(N(Body.worldCenterOfMass), out _);
+            if (y < _lastGroundY - MaxDrop && Rescue($"fell through the ground ({_lastGroundY - y:0.0} m below where it last stood)"))
+                return null;
+            if (falling && Rescue($"is falling with no ground under it ({-Body.linearVelocity.y:0.0} m/s down)"))
                 return null;
             if (y < _lastGroundY - MaxDrop)
                 return $"the parked trailer fell through the ground ({_lastGroundY - y:0.0} m below where it last stood)";
-            if (Stranded.Falling(_noGround, Body.linearVelocity.y))
+            if (falling)
                 return $"no wheel of the parked trailer on the ground for {NoGroundSeconds} s, falling ({-Body.linearVelocity.y:0.0} m/s down)";
             return null;
         }
@@ -3430,31 +3434,88 @@ namespace TestTrailer
         private bool Rescue(string why)
         {
             bool settled = SettledAt > double.NegativeInfinity;
-            if (!settled && !_groundedSet)
-                return false;
             if (!_rescues.Take(_clock.Elapsed.TotalSeconds))
                 return false;
             var was = N(Body.position);
+            // spec 55: no place to go back to, or that place itself under the world (a pose kept before 0.0.55) – out onto
+            // the ground on top, where it is
+            if (!settled && !_groundedSet)
+                return LiftOut(why, "no place where it stood before");
             var rot = settled ? _settledRot : _groundedRot;
             var at = settled ? _settledBase - N3.Transform(new N3(0f, Layout.Ground, 0f), rot) : _groundedAt;
+            if (BuriedAt(at + N3.Transform(new N3(0f, Layout.Ground, 0f), rot), out _, out string backHow))
+                return LiftOut(why, $"where it stood before is {backHow}");
+            // spec 59: not into a car standing there now (Latest (109).log, 07:28:44: put back into the car that had pushed it off)
+            if (!Room(rot, at, out string taken, true))
+                return LiftOut(why, $"where it stood before is taken ({taken} in the way)");
             MelonLogger.Msg($"Test Trailer: the parked trailer {why} at {Measure.F(was)}: put back where it last stood " +
                             $"{(settled ? $"settled {Now - SettledAt:0} s ago" : "on its wheels")}, {Measure.F(at)} ({N3.Distance(was, at):0.0} m away), held until the ground answers");
             PutBack(at, rot, "put back on the ground");
             return true;
         }
 
+        // spec 55: upright, its heading kept, onto the ground on top of where it is; false when there is none
+        private bool LiftOut(string why, string because)
+        {
+            var was = N(Body.position);
+            var ahead = N3.Transform(Forward, Q(Body.rotation));
+            ahead.Y = 0f;
+            float heading = ahead.LengthSquared() > 1e-6f ? (float)Math.Atan2(ahead.X, ahead.Z) : 0f;
+            var upright = NQ.CreateFromAxisAngle(Up, heading);
+            // spec 59: on a free place – where it is, then 0.5 … 2 m aside (Pure/FreePlace), nothing in the way, cars counted
+            var tries = FreePlace.Tries(N3.Transform(Right, upright), N3.Transform(Forward, upright));
+            N3 at = was;
+            NQ turned = upright;
+            string how = null, aboveWhy = null, blocker = null;
+            bool Fits(N3 t)
+            {
+                if (!FromAbove(was + t, upright, out var a, out var r, out string h, true, true))
+                {
+                    aboveWhy ??= h;
+                    return false;
+                }
+                if (!Room(r, a, out string b, true))
+                {
+                    blocker ??= b;
+                    return false;
+                }
+                at = a;
+                turned = r;
+                how = h;
+                return true;
+            }
+            int found = FreePlace.First(tries, Fits);
+            if (found < 0)
+            {
+                MelonLogger.Msg($"Test Trailer: the parked trailer {why} at {Measure.F(was)}; {because}, and no free ground on top to put it on " +
+                                $"({(blocker != null ? $"{blocker} in the way" : "")}{(blocker != null && aboveWhy != null ? "; " : "")}{aboveWhy ?? ""})");
+                return false;
+            }
+            string aside = tries[found] == N3.Zero ? "" : $", {tries[found].Length():0.0} m aside to a free place";
+            MelonLogger.Msg($"Test Trailer: the parked trailer {why} at {Measure.F(was)}; {because}: put on the ground on top of it, {how}{aside}; held until the ground answers");
+            PutBack(at, turned, "put back on the ground");
+            return true;
+        }
+
         // Under the ground: no wheel on it for a second, and the terrain over its centre of mass or nothing at all under it
+        // spec 55: also standing on its wheels under the terrain or inside a rock (on rocks inside a hill, Latest (107).log),
+        // and the terrain looked for up to 120 m over it (it was 40 m: the hill's top 40–42 m over a trailer was missed)
         private bool UnderGround(out string how)
         {
             how = null;
-            if (_noGround < 1f)
-                return false;
             double now = _clock.Elapsed.TotalSeconds;
             if (now < _nextUnderLook)
                 return false;
             _nextUnderLook = now + 0.5;
+            if (_noGround < 1f)
+            {
+                if (_noGround > 0f || OpenSky(N(Body.position) + N3.Transform(new N3(0f, Layout.Ground, 0f), Q(Body.rotation))))
+                    return false;
+                how = $"stands {_skyHow}";
+                return true;
+            }
             var centre = N(Body.worldCenterOfMass);
-            const float over = 40f;
+            const float over = SkyFrom;
             int count = Scene.Raycast(U(centre + new N3(0f, over, 0f)), U(new N3(0f, -1f, 0f)), _aboveHits, over, GroundMask, QueryTriggerInteraction.Ignore);
             for (int i = 0; i < count && i < _aboveHits.Length; i++)
             {
@@ -3488,9 +3549,10 @@ namespace TestTrailer
             N3 at = position;
             NQ turned = upright;
             string aboveWhy = null, blocker = null;
-            int found = FreePlace.First(tries, t =>
+            bool lift = false;
+            bool Fits(N3 t)
             {
-                if (!FromAbove(position + t, upright, out var a, out var r, out string how, true))
+                if (!FromAbove(position + t, upright, out var a, out var r, out string how, true, lift))
                 {
                     aboveWhy ??= how;
                     return false;
@@ -3503,7 +3565,14 @@ namespace TestTrailer
                 at = a;
                 turned = r;
                 return true;
-            });
+            }
+            // spec 55: first where it lay, on its own level; only then out of a hill or a rock onto the ground on top
+            int found = FreePlace.First(tries, Fits);
+            if (found < 0)
+            {
+                lift = true;
+                found = FreePlace.First(tries, Fits);
+            }
             double clock = _clock.Elapsed.TotalSeconds;
             if (found < 0)
             {
@@ -3573,7 +3642,7 @@ namespace TestTrailer
                         // none of its own long rays finds ground (it may stand in a rock): forced onto the ground from above,
                         // then out of anything it would stand in; some do: only when the kept height is more than 0.3 m off
                         bool none = NoWheelAnswers();
-                        bool placedAbove = FromAbove(N(Body.position), Q(Body.rotation), out var at, out var turn, out string how, none);
+                        bool placedAbove = FromAbove(N(Body.position), Q(Body.rotation), out var at, out var turn, out string how, none, lift: true);
                         if (placedAbove && !FreeSpot(ref at, turn, out string blocked))
                             how += $"; no free place within 2 m ({blocked} in the way)";
                         if (!placedAbove && how != null && how != _aboveTold)
@@ -3625,7 +3694,8 @@ namespace TestTrailer
         private const float AboveFrom = 30f, AboveReach = 60f, AboveOff = 0.3f, AboveWindow = 3f;
         private readonly Il2CppStructArray<RaycastHit> _aboveHits = new(64);
 
-        private bool Ground(N3 at, out float y, out string why)
+        // lift (spec 55): a spot under the terrain or inside a rock goes onto the ground on top; without it, no ground
+        private bool Ground(N3 at, out float y, out string why, bool lift = false)
         {
             y = 0f;
             why = null;
@@ -3660,6 +3730,13 @@ namespace TestTrailer
             }
             if (heights.Count == 0)
             {
+                // spec 55: nothing near a trailer inside a hill – the ground on top of it
+                if (lift && BuriedAt(at, out float surface, out string buriedHow) && !float.IsNaN(surface) && surface > at.Y)
+                {
+                    _lifted ??= $"{buriedHow}: lifted {surface - at.Y:0.0} m onto the ground on top";
+                    y = surface;
+                    return true;
+                }
                 why = hits == 0 ? "no hit at all from above" : $"{hits} hits from above, none ground within {AboveWindow} m over the kept height ({above} higher)";
                 return false;
             }
@@ -3675,16 +3752,119 @@ namespace TestTrailer
                     terrainAbove = height;
             }
             y = Math.Abs(nearest - at.Y) <= AboveOff || float.IsNaN(terrainAbove) ? nearest : terrainAbove;
+            // spec 55: the ground chosen under the terrain or inside a rock – onto the ground on top, or none
+            if (BuriedAt(new N3(at.X, y, at.Z), out float onTop, out string buried))
+            {
+                if (!lift || float.IsNaN(onTop) || onTop <= y)
+                {
+                    why = $"the ground found is {buried}";
+                    return false;
+                }
+                _lifted ??= $"{buried}: lifted {onTop - y:0.0} m onto the ground on top";
+                y = onTop;
+            }
             return true;
         }
 
+        // --- under the world (spec 55, Pure/Buried) ---------------------------------------------------------------------
+        // One ray from 120 m over a spot down to it, the terrain and the rocks it meets; for a rock over the spot, a ray
+        // from the spot straight up tells an overhang (met from below) from the inside of the rock (not met)
+        private const float SkyFrom = 120f;
+        private readonly Il2CppStructArray<RaycastHit> _skyHits = new(64);
+        private readonly Il2CppStructArray<RaycastHit> _upHits = new(32);
+        private readonly List<Buried.Hit> _buriedHits = new();
+        private readonly List<int> _buriedIds = new();
+        private readonly HashSet<int> _seenFromBelow = new();
+        private int _rockMask = -1;
+        private string _lifted;
+
+        private bool BuriedAt(N3 spot, out float top, out string how)
+        {
+            top = float.NaN;
+            how = null;
+            if (_rockMask < 0)
+            {
+                _rockMask = 0;
+                foreach (var name in new[] { "Rock", "CampableRock" })
+                {
+                    int layer = LayerMask.NameToLayer(name);
+                    if (layer >= 0)
+                        _rockMask |= 1 << layer;
+                }
+            }
+            _buriedHits.Clear();
+            _buriedIds.Clear();
+            float from = spot.Y + SkyFrom;
+            int count = Scene.Raycast(U(new N3(spot.X, from, spot.Z)), U(new N3(0f, -1f, 0f)), _skyHits, SkyFrom, GroundMask, QueryTriggerInteraction.Ignore);
+            float rockHighest = float.NaN;
+            for (int i = 0; i < count && i < _skyHits.Length; i++)
+            {
+                var hit = _skyHits[i];
+                var collider = hit.collider;
+                if (collider == null)
+                    continue;
+                bool terrain = collider.TryCast<TerrainCollider>() != null;
+                bool rock = !terrain && (_rockMask & (1 << collider.gameObject.layer)) != 0;
+                if (!terrain && !rock)
+                    continue;
+                float height = from - hit.m_Distance;
+                _buriedHits.Add(new Buried.Hit
+                {
+                    Height = height,
+                    Kind = terrain ? Buried.Kind.Terrain : Buried.Kind.Rock,
+                    Ground = hit.m_Normal.y >= 0.5f && IsGround(hit),
+                });
+                _buriedIds.Add(hit.m_Collider);
+                if (rock && height > spot.Y + Buried.Over)
+                    rockHighest = float.IsNaN(rockHighest) ? height : Math.Max(rockHighest, height);
+            }
+            if (!float.IsNaN(rockHighest))
+            {
+                _seenFromBelow.Clear();
+                float up = rockHighest - spot.Y;
+                int above = Scene.Raycast(U(spot + new N3(0f, 0.3f, 0f)), U(new N3(0f, 1f, 0f)), _upHits, up, _rockMask, QueryTriggerInteraction.Ignore);
+                for (int i = 0; i < above && i < _upHits.Length; i++)
+                    _seenFromBelow.Add(_upHits[i].m_Collider);
+                for (int i = 0; i < _buriedHits.Count; i++)
+                {
+                    var hit = _buriedHits[i];
+                    hit.FromBelow = _seenFromBelow.Contains(_buriedIds[i]);
+                    _buriedHits[i] = hit;
+                }
+            }
+            return Buried.At(spot.Y, _buriedHits, out top, out how);
+        }
+
+        // Whether a spot is under the open sky, for the poses a rescue goes back to (the settled one, the last on its
+        // wheels): asked again only once it has moved 0.25 m; the first refusal of each kind said
+        private N3 _skyAt;
+        private bool _skySet, _skyOk = true;
+        private string _skyHow, _skyTold;
+
+        private bool OpenSky(N3 spot)
+        {
+            if (_skySet && N3.DistanceSquared(spot, _skyAt) < 0.0625f)
+                return _skyOk;
+            _skySet = true;
+            _skyAt = spot;
+            _skyOk = !BuriedAt(spot, out _, out _skyHow);
+            if (!_skyOk && _skyHow != _skyTold)
+            {
+                _skyTold = _skyHow;
+                MelonLogger.Msg($"Test Trailer: where it stands now, {Measure.F(spot)}, is {_skyHow}: not kept as a place to go back to");
+            }
+            return _skyOk;
+        }
+
         // force: placed on the found ground even when it is within 0.3 m (righting, a trailer stuck in something)
-        private bool FromAbove(N3 origin, NQ rotation, out N3 placedAt, out NQ placedRot, out string how, bool force = false)
+        // lift (spec 55): out of the terrain or a rock onto the ground on top (see Ground)
+        private bool FromAbove(N3 origin, NQ rotation, out N3 placedAt, out NQ placedRot, out string how, bool force = false, bool lift = false)
         {
             placedAt = origin;
             placedRot = rotation;
+            _lifted = null;
             var basePoint = origin + N3.Transform(new N3(0f, Layout.Ground, 0f), rotation);
-            if (!Ground(basePoint, out float groundY, out how))
+            if (!Ground(basePoint, out float groundY, out how, lift))
             {
                 how = $"no ground from above under the coupling: {how}";
                 return false;
@@ -3710,7 +3890,7 @@ namespace TestTrailer
                 foreach (var wheel in _wheels)
                 {
                     var contact = o + N3.Transform(wheel.RestContact, turn);
-                    float rise = Ground(contact, out float y, out _) ? y - contact.Y : 0f;
+                    float rise = Ground(contact, out float y, out _, lift) ? y - contact.Y : 0f;
                     sum += rise;
                     sumZ += wheel.RestContact.Z;
                     if (wheel.Mount.X < 0f)
@@ -3731,14 +3911,17 @@ namespace TestTrailer
             // hanging at most its travel; else the whole trailer lifted until the highest wheel just touches, to settle
             float worst = float.MinValue;
             string misfit = null;
-            foreach (var wheel in _wheels)
+            var wheelGround = new float[_wheels.Length];
+            for (int w = 0; w < _wheels.Length; w++)
             {
+                var wheel = _wheels[w];
                 var contact = finalAt + N3.Transform(wheel.RestContact, finalRot);
-                if (!Ground(contact, out float y, out string missing))
+                if (!Ground(contact, out float y, out string missing, lift))
                 {
                     how = $"not placed from above: the {wheel.Name} wheel's ground not found ({missing})";
                     return false;
                 }
+                wheelGround[w] = y;
                 float rise = y - contact.Y;
                 worst = Math.Max(worst, rise);
                 if (rise > Wheel.StartRoom || rise < -wheel.Travel)
@@ -3752,10 +3935,23 @@ namespace TestTrailer
                 finalAt += new N3(0f, Math.Max(0f, worst), 0f);
                 fit = $"{misfit}: lifted {Math.Max(0f, worst):0.00} m so the highest wheel just touches, to settle";
             }
+            // spec 55: each wheel's own long ray – the one that lets a held trailer go – must find that ground too, not one
+            // far lower (Latest (107).log: put back on an edge with the lowest 7–24 m under the coupling's ground, it fell)
+            for (int w = 0; w < _wheels.Length; w++)
+            {
+                var wheel = _wheels[w];
+                bool found = LongGround(finalAt + N3.Transform(wheel.Mount, finalRot), out float own);
+                if (!Buried.WheelAgrees(wheelGround[w], found, own))
+                {
+                    how = $"not placed from above: the {wheel.Name} wheel's own ray finds {(found ? $"ground {wheelGround[w] - own:0.0} m lower than the ground found from above" : "no ground")} (an edge or a hole)";
+                    return false;
+                }
+            }
             placedAt = finalAt;
             placedRot = finalRot;
             how = $"the kept height was {Math.Abs(off):0.00} m {(off > 0f ? "under" : "over")} the ground found from above; placed on it " +
-                  $"(the ground under the coupling at {groundY:0.00}, {fit}, pitch {pitch:+0.0;-0.0;0.0}°, roll {roll:+0.0;-0.0;0.0}°)";
+                  $"(the ground under the coupling at {groundY:0.00}, {fit}, pitch {pitch:+0.0;-0.0;0.0}°, roll {roll:+0.0;-0.0;0.0}°)" +
+                  (_lifted != null ? $"; {_lifted}" : "");
             return true;
         }
 
@@ -3833,7 +4029,11 @@ namespace TestTrailer
             _stillFor += Time.deltaTime;
             if (!_asleep && _stillFor < 1f)
                 return;
-            _settledBase = LastCoupling + N3.Transform(new N3(0f, Layout.Ground, 0f), LastRotation);
+            var settledBase = LastCoupling + N3.Transform(new N3(0f, Layout.Ground, 0f), LastRotation);
+            // spec 55: standing inside a hill or a rock is no place to go back to
+            if (!OpenSky(settledBase))
+                return;
+            _settledBase = settledBase;
             _settledRot = LastRotation;
             SettledAt = Now;
             SettledWhen = DateTime.Now;

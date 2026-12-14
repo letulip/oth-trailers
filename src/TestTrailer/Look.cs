@@ -512,14 +512,14 @@ namespace TestTrailer
             return best ?? cosmetic;
         }
 
-        // A line on the screen, the game's own notification
+        // A line on the screen, the game's own notification; in Chinese while the game is (spec 58)
         public static void Say(string text)
         {
             try
             {
                 var hud = HUDManager.Instance;
                 if (hud != null)
-                    hud.ShowNotification(new Color(0.85f, 0.7f, 0.45f), text);
+                    hud.ShowNotification(new Color(0.85f, 0.7f, 0.45f), Chinese.Line(text));
             }
             catch (Exception e)
             {
