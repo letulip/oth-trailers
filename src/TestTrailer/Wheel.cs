@@ -187,6 +187,14 @@ namespace TestTrailer
             }
         }
 
+        // A drawn copy's wheel on the ground under it (spec 52): where it stands from the copy's drawn pose, no forces. Over
+        // a hole it hangs; where this game has no ground at all it stays at rest.
+        public void Ride(Rig rig, N3 position, System.Numerics.Quaternion rotation, bool known)
+        {
+            if (!Find(rig, position + N3.Transform(Mount, rotation), N3.Transform(Rig.Up, rotation), N3.Transform(Rig.Forward, rotation)) && !known)
+                Extension = Travel - StaticCompression;
+        }
+
         // The surface's grip under the wheel and the friction it gives with the car's tyre
         public void Refresh(Rig rig)
         {
@@ -201,9 +209,10 @@ namespace TestTrailer
 
         // One physics step: the ground, then the spring, damper, stick-slip grip and rolling forces at the contact. Braked
         // (a parked trailer's handbrake, spec 13): the stick point holds along the wheel as well as across it.
-        public void Step(Rig rig, N3 position, System.Numerics.Quaternion rotation, N3 up, N3 forward, float dt, bool braked = false)
+        public void Step(Rig rig, N3 position, System.Numerics.Quaternion rotation, N3 up, N3 forward, float dt, bool braked = false, bool loadOnly = false)
         {
             Force = 0f;
+            PlaneForce = 0f;
             LateralSlip = 0f;
             var mount = position + N3.Transform(Mount, rotation);
             if (!Find(rig, mount, up, forward))
@@ -239,6 +248,16 @@ namespace TestTrailer
             // The tyre's sideways speed where it meets the ground, not at the hub
             var c = rig.Body.GetPointVelocity(Rig.U(Contact));
             LateralSlip = N3.Dot(new N3(c.x, c.y, c.z), lateral);
+            // spec 43: the joint handbrake holds it in the ground's plane; the wheel gives only its load
+            if (loadOnly)
+            {
+                _anchored = false;
+                Sliding = false;
+                Offset = Along = 0f;
+                rig.Body.AddForceAtPosition(Rig.U(normal * normalForce), Rig.U(Contact), ForceMode.Force);
+                Force = normal.Y * normalForce;
+                return;
+            }
             if (braked)
             {
                 Braked(rig, normal, lateral, new N3(c.x, c.y, c.z), normalForce);
@@ -296,6 +315,8 @@ namespace TestTrailer
 
         // The stick point's offset along the wheel (braked only)
         public float Along;
+        // 0.0.42 (spec 42): the handbrake's grip in the ground's plane this step (N), for the settling line
+        public float PlaneForce;
 
         // The overrun brake (spec 17): what the rig asks of this wheel this step (N), what it gave, its rolling speed
         public const float BrakeFullSpeed = 0.6f;
@@ -342,6 +363,7 @@ namespace TestTrailer
             }
             Offset = dl;
             Along = da;
+            PlaneForce = grip.Length();
             var force = normal * normalForce + grip;
             rig.Body.AddForceAtPosition(Rig.U(force), Rig.U(Contact), ForceMode.Force);
             Force = force.Y;

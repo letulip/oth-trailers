@@ -108,6 +108,9 @@ namespace TestTrailer
 
         // Spec 28: the trailer's own winch points, and a rope pulling it (the handbrake off meanwhile)
         public Transform Root => _go != null ? _go.transform : null;
+        // Where it stands as drawn. A guest's copy of a hitched trailer moves by its look alone: its Root stays where it was
+        // hitched
+        public Vector3 Place => _ghost && _look != null ? _look.transform.position : _go != null ? _go.transform.position : default;
         public Collider Box => _box;
         // spec 31: how far in height a car's ball may be from the coupling to hitch it
         public float HitchHeightLimit => HitchLogic.HeightLimit(Layout.AxleZ);
@@ -283,7 +286,7 @@ namespace TestTrailer
         public static Vector3 U(N3 v) => new(v.X, v.Y, v.Z);
         public static NQ Q(Quaternion q) => new(q.x, q.y, q.z, q.w);
         public static Quaternion U(NQ q) => new(q.X, q.Y, q.Z, q.W);
-        private static readonly N3 Up = new(0f, 1f, 0f), Forward = new(0f, 0f, 1f), Right = new(1f, 0f, 0f);
+        internal static readonly N3 Up = new(0f, 1f, 0f), Forward = new(0f, 0f, 1f), Right = new(1f, 0f, 0f);
 
         // How far a rotation's up is off the world's up, degrees
         public static float Tilt(NQ q) => Degrees(Math.Acos(Math.Clamp(N3.Transform(Up, q).Y, -1f, 1f)));
@@ -393,9 +396,8 @@ namespace TestTrailer
             if (jointed && !Layout.StepFits)
             {
                 float over = Math.Abs(Layout.Step) - Layout.MaxStep;
-                string way = Layout.Step > 0f ? "high" : "low";
                 refusal = $"the hitch is {Math.Abs(Layout.Step):0.00} m {(Layout.Step > 0f ? "over" : "under")} the drawbar's line, {over:0.00} m more than the Z's {Layout.MaxStep} m";
-                say = $"The hitch is {over:0.00} m too {way} for this trailer";
+                say = Layout.Step > 0f ? $"The hitch is {over:0.00} m too high for this trailer" : $"The hitch is {over:0.00} m too low for this trailer";
                 return false;
             }
             string tireHow = Tire();
@@ -629,7 +631,7 @@ namespace TestTrailer
             Lap("the rigid body");
             string ignoreLine = ghost ? "a drawn copy: no collisions" : IgnoreCar(true);
             Lap("apart from the car's colliders");
-            string terrainLine = ghost ? "" : IgnoreTerrain(true);
+            string terrainLine = ghost ? "" : jointed ? IgnoreTerrain(true) : MeetTerrain();
             Lap("terrain");
             // Built parked near a car (loaded, or a new size): the car's collisions come back once nothing overlaps
             _carIgnorePending = !jointed && !ghost;
@@ -834,6 +836,8 @@ namespace TestTrailer
                             $"interpolation None, ContinuousSpeculative, solver 12/4, maxDepenetrationVelocity 1, maxAngularVelocity 7; " +
                             $"collider: {colliderHow}; {ignoreLine}; {terrainLine}");
             if (jointed)
+                SayCarCheck(hitch, ground, tireHow);
+            if (jointed)
             MelonLogger.Msg($"Test Trailer: hitch: ball joint, axis up (joint X = yaw: free to ±{YawSoftFrom:0}°, then a soft stop, spring {yawSpring:0} damper {yawDamper:0} from {yawInertia:0} kg·m²; " +
                             $"detached past {Jackknife:0}°), secondary axis right (joint Y = pitch ±{PitchLimit:0}° soft, spring {pitchSpring:0} damper {pitchDamper:0} from {pitchInertia:0} kg·m²; " +
                             $"{LimitHz} Hz, ζ {LimitDamping}), Z = roll free in the joint; roll stop: free to ±{RollFree:0}° against the car, then {_rollSpring:0} N·m/rad, " +
@@ -879,7 +883,7 @@ namespace TestTrailer
             // height is under it (0.0.11 kept a pose taken while the world was going, 2 m under the ground)
             if (_place.Search && !_place.Ghost)
             {
-                if (FromAbove(origin, placed, out var above, out var aboveRot, out string aboveHow))
+                if (FromAbove(origin, placed, out var above, out var aboveRot, out string aboveHow, lift: true))
                 {
                     origin = above;
                     placed = aboveRot;
@@ -1265,6 +1269,9 @@ namespace TestTrailer
         // What the copies dropped of their sources, for the log
         private readonly List<string> _wheelNotes = new();
 
+        // Spec 45: what was taken from the car, gathered as it is built
+        private readonly CarCheck _check = new();
+
         private string Looks()
         {
             _look = new GameObject("TestTrailerLook");
@@ -1311,8 +1318,15 @@ namespace TestTrailer
                 Part("Tyre", fallback, material, holder.transform);
             }
             Lap("the car's wheels copied");
+            _check.Wheels = _wheels.Length;
+            _check.WheelsCopied = copied;
+            _check.DrawnRadius = copied > 0 ? DrawnRadius(_wheels[0].Visual) : 0f;
             string spareHow = Spares(material, ref fallback);
             Lap("spares");
+            // the car's mud flaps (spec 47)
+            _flaps = Flaps.Make(_look.transform, Layout);
+            _flaps?.Follow(_carRoot, _clock.Elapsed.TotalSeconds);
+            Lap("the mud flaps");
             // the wheels' tracks in mud and snow (spec 21): copies of the car's own wheel trax object
             _tracks = Tracks.Make(_carRoot, _carWheels, _wheels, _look.transform, Layout.Wheels.Scale, out _tracksHow);
             Lap("tracks (probe)");
@@ -1350,8 +1364,6 @@ namespace TestTrailer
 
         // The model's spare wheels: the car's left rear wheel as the trailer wears it, its outer face to the back, its inner
         // face against the body where the author's spare hung
-        private static readonly NQ SpareTurn = NQ.CreateFromAxisAngle(new N3(0f, 1f, 0f), (float)(-Math.PI / 2.0));
-
         private string Spares(Material material, ref Mesh fallback)
         {
             if (Preset.Model == null || Preset.Model.Spares.Length == 0)
@@ -1359,19 +1371,19 @@ namespace TestTrailer
             int copied = 0;
             var w = Layout.Wheels;
             string spareHow = null;
-            var cosmetic = Measure.CosmeticParts(_carRoot);
-            var spareSource = cosmetic != null ? cosmetic.Find("Visual/Rear/SpareWheel/spare_wheel_rear") : null;
+            var spareSource = Measure.RearSpare(_carRoot);
             foreach (var spare in Preset.Model.Spares)
             {
                 var holder = new GameObject("Spare wheel");
                 holder.layer = _look.layer;
                 holder.transform.SetParent(_look.transform, false);
                 holder.transform.localPosition = U(new N3(0f, Layout.FloorY, Layout.Front) + spare - new N3(0f, 0f, w.Width / 2f + 0.01f));
-                holder.transform.localRotation = U(SpareTurn);
+                holder.transform.localRotation = U(SparePose.Turn);
                 // the car's own rear spare first (spec 20: it gets dirty as a spare, not as a road wheel)
                 if (spareSource != null && CopySpare(spareSource, holder.transform, out string spareNote))
                 {
                     copied++;
+                    _check.OwnSpare = true;
                     spareHow ??= spareNote;
                     continue;
                 }
@@ -1388,7 +1400,76 @@ namespace TestTrailer
                 }
                 Part("Tyre", fallback, material, holder.transform);
             }
+            _check.HasSpares = true;
+            _check.Spares = Preset.Model.Spares.Length;
+            _check.SparesCopied = copied;
             return $"{copied} of {Preset.Model.Spares.Length} spares: {spareHow ?? "plain"}; ";
+        }
+
+        // The radius a copied wheel is drawn with: its tyre's mesh (named tyre/tire), else its largest, the two larger
+        // extents at its scale as it stands under the trailer; 0 unread
+        private static float DrawnRadius(Transform wheel)
+        {
+            try
+            {
+                float radius = 0f, tyre = 0f;
+                foreach (var filter in wheel.GetComponentsInChildren<MeshFilter>(true))
+                {
+                    var mesh = filter != null ? filter.sharedMesh : null;
+                    if (mesh == null)
+                        continue;
+                    var e = mesh.bounds.extents;
+                    var s = filter.transform.lossyScale;
+                    float x = Math.Abs(e.x * s.x), y = Math.Abs(e.y * s.y), z = Math.Abs(e.z * s.z);
+                    float r = (x + y + z - Math.Min(x, Math.Min(y, z))) / 2f;
+                    radius = Math.Max(radius, r);
+                    string lower = filter.name.ToLowerInvariant() + " " + mesh.name.ToLowerInvariant();
+                    if (lower.Contains("tyre") || lower.Contains("tire"))
+                        tyre = Math.Max(tyre, r);
+                }
+                return tyre > 0.1f ? tyre : radius;
+            }
+            catch (Exception)
+            {
+                return 0f;
+            }
+        }
+
+        // Spec 45: one line a hitching – what the trailer took from this car, and what of it looks odd
+        private void SayCarCheck(Measure.Hitch hitch, Measure.Ground ground, string tireHow)
+        {
+            try
+            {
+                var c = _check;
+                c.HasRear = hitch.HasRear;
+                c.TowBarIgnored = hitch.TowBarIgnored != null;
+                c.HitchHeight = -Layout.Ground;
+                c.Step = Layout.Step;
+                c.CarWheels = ground.Wheels.Count;
+                c.WheelRadius = Layout.Wheels.Radius;
+                c.CarMass = _carMass;
+                c.TrailerMass = Preset.Mass;
+                c.TyreRead = tireHow.IndexOf("defaults (", StringComparison.Ordinal) < 0;
+                c.Tracks = _tracks != null;
+                c.Tail = _carLamps?.Tail.Count ?? 0;
+                c.Brake = _carLamps?.Brake.Count ?? 0;
+                c.Reverse = _carLamps?.Reverse.Count ?? 0;
+                var body = Look.BodyRenderer(_carRoot);
+                var cosmetics = Measure.CosmeticParts(_carRoot);
+                c.Body = body != null ? body.name : null;
+                c.BodyIsCosmetic = body != null && cosmetics != null && body.transform.IsChildOf(cosmetics);
+                var material = body != null ? body.sharedMaterial : null;
+                c.Shader = material != null && material.shader != null ? material.shader.name : null;
+                var odd = c.Odd();
+                MelonLogger.Msg($"Test Trailer: car check: {(odd.Count == 0 ? "all as it should be" : $"{odd.Count} odd – {string.Join("; ", odd)}")} | " +
+                                $"'{Car.Name}' {c.CarMass:0} kg, body '{c.Body}', size {Preset.Name}; hitch {c.HitchHeight:0.00} m up ({hitch.Source}), step {c.Step:+0.00;-0.00;0.00} m; " +
+                                $"wheels {c.WheelsCopied}/{c.Wheels} drawn {c.DrawnRadius:0.000} m; spares {c.SparesCopied}/{c.Spares}{(c.HasSpares ? c.OwnSpare ? " (the car's spare)" : " (a road wheel)" : "")}; " +
+                                $"lamps tail {c.Tail}, brake {c.Brake}, reverse {c.Reverse}; tracks {(c.Tracks ? "yes" : "no")}");
+            }
+            catch (Exception e)
+            {
+                MelonLogger.Warning($"Test Trailer: car check: not made ({e.GetType().Name}: {e.Message})");
+            }
         }
 
         // The author's model as the body (spec 11): one renderer, a copy of the trailer's material per colour, the model
@@ -1405,13 +1486,18 @@ namespace TestTrailer
             {
                 var part = model.Parts[i];
                 materials[i] = Look.Tinted(material, part.r, part.g, part.b, part.material);
+                Look.SetSnowScale(materials[i], SnowScale.For(model.Name, part.material, model.Apart.Contains(i)));
                 // the car shader's mask per part (spec 16): glass for the window colours, paint for the rest
                 var kind = Look.PartMask(part.material, part.r, part.g, part.b);
                 Look.SetMask(materials[i], kind);
                 // glass keeps its colour in _Color (the paint's is in its textures, its _Color white: Look.Tinted)
                 if (kind == Look.MaskKind.Glass)
                     Look.SetColour(materials[i], new Color(part.r, part.g, part.b, 1f));
-                aoHow = Look.SetAo(materials[i], model);
+                // the author's later parts (spec 53) lie on no atlas: no shadow map, no livery
+                if (part.material.StartsWith(TrailerModel.Plain, StringComparison.Ordinal))
+                    Look.SetNoAo(materials[i]);
+                else
+                    aoHow = Look.SetAo(materials[i], model);
                 masks.Add($"{part.material} {kind.ToString().ToLowerInvariant()}");
                 _assets.Add(materials[i]);
             }
@@ -1428,7 +1514,30 @@ namespace TestTrailer
             return $"the body is {model.Describe()}, at y {Layout.FloorY:0.000} z {Layout.Front:0.000}, {materials.Length} tinted copies of the material";
         }
 
+        private Flaps _flaps;
         private MeshRenderer _modelRenderer, _bodyRenderer;
+        internal MeshRenderer ModelRenderer => _modelRenderer;
+
+        // A part of the model that moves (spec 46), its mesh in the model's space: drawn in the car's units as the model is;
+        // it and its mesh go with the rig
+        internal GameObject MovingPart(string name, Mesh mesh, Material[] materials)
+        {
+            _assets.Add(mesh);
+            CarMesh(mesh, _carOrigin - new N3(0f, Layout.FloorY, Layout.Front));
+            var go = Part(name, mesh, materials[0], _look.transform);
+            go.transform.localPosition = U(_carOrigin);
+            return go;
+        }
+
+        // Where it is: scaled about a point of the model's space, then shifted
+        internal void PlaceMoving(Transform part, N3 scale, N3 pivot, N3 shift)
+        {
+            var about = pivot + new N3(0f, Layout.FloorY, Layout.Front);
+            part.localPosition = U(about + (_carOrigin - about) * scale + shift);
+            part.localScale = new Vector3(scale.X, scale.Y, scale.Z) * Look.CarScale;
+        }
+
+        internal void Own(Object asset) => _assets.Add(asset);
         private Dirt _dirt;
         private Tracks _tracks;
         private string _tracksHow = "none";
@@ -1451,6 +1560,30 @@ namespace TestTrailer
                 return;
             _nextDirt = now + 2.0;
             _dirt.Copy(DirtTargets(), now);
+        }
+
+        // Parked (0.0.50): the snow and the rain its owner's car has, while that car is near; hitched, all of the car's
+        private ParkedWeather _weather;
+
+        public void Weather(Car car)
+        {
+            if (!_parked)
+            {
+                _weather = null;
+                return;
+            }
+            (_weather ??= new ParkedWeather()).Tick(car, U(LastCoupling), _modelRenderer != null ? _modelRenderer : _bodyRenderer, WeatherTargets(), _clock.Elapsed.TotalSeconds);
+        }
+
+        private IEnumerable<Renderer> WeatherTargets()
+        {
+            foreach (var target in DirtTargets())
+                yield return target;
+            foreach (var (_, copy) in _blocks)
+                yield return copy;
+            foreach (var spare in _spares)
+                foreach (var copy in spare.Copies ?? Array.Empty<MeshRenderer>())
+                    yield return copy;
         }
 
         // The tail, brake and reverse lamps (spec 13): a model's own lenses (LAMP_TAIL, LAMP_REVERSE) given our lens materials;
@@ -1751,8 +1884,9 @@ namespace TestTrailer
         }
 
         // The car's own rear spare (Parts/<Car>_CosmeticParts/Visual/Rear/SpareWheel/spare_wheel_rear, inactive when the
-        // player has not fitted it) copied for a spare of ours: stripped as a wheel copy, turned as it hangs on the car
-        // (its outer face to the back), scaled from its own drawn radius to 0.40 m, its middle on the holder; its renderers'
+        // player has not fitted it) copied for a spare of ours: stripped as a wheel copy, upright with its outer face to the
+        // back (SparePose on the holder), scaled from its own radius to 0.40 m, its middle on the holder – its turn and size
+        // on the car not read: a mod may have laid it down or resized it there (spec 44); its renderers'
         // blocks copied every 2 s – from the car's road wheel instead when the spare is not fitted and its blocks are empty
         private bool CopySpare(Transform source, Transform holder, out string note)
         {
@@ -1760,7 +1894,8 @@ namespace TestTrailer
             GameObject shell = null;
             try
             {
-                // its drawn radius: the tyre's mesh (named tyre/tire), else the largest, its two larger extents at its scale
+                // its own radius: the tyre's mesh (named tyre/tire), else the largest, its two larger extents at the scale of
+                // its nodes under the spare's (not the spare's own on the car, spec 44)
                 float radius = 0f, tyre = 0f;
                 foreach (var filter in source.GetComponentsInChildren<MeshFilter>(true))
                 {
@@ -1768,8 +1903,10 @@ namespace TestTrailer
                     if (mesh == null)
                         continue;
                     var e = mesh.bounds.extents;
-                    var ls = filter.transform.lossyScale;
-                    float x = Math.Abs(e.x * ls.x), y = Math.Abs(e.y * ls.y), z = Math.Abs(e.z * ls.z);
+                    var ls = new N3(1f, 1f, 1f);
+                    for (var node = filter.transform; node != null && node != source; node = node.parent)
+                        ls *= N(node.localScale);
+                    float x = Math.Abs(e.x * ls.X), y = Math.Abs(e.y * ls.Y), z = Math.Abs(e.z * ls.Z);
                     float r = (x + y + z - Math.Min(x, Math.Min(y, z))) / 2f;
                     radius = Math.Max(radius, r);
                     string lower = filter.name.ToLowerInvariant() + " " + mesh.name.ToLowerInvariant();
@@ -1809,11 +1946,8 @@ namespace TestTrailer
                 }
                 var t = copy.transform;
                 float k = WheelSpec.Standard / radius;
-                var scale = source.lossyScale;
-                t.localScale = new Vector3(Math.Abs(scale.x) * k, Math.Abs(scale.y) * k, Math.Abs(scale.z) * k);
-                // turned relative to the trailer as it hangs relative to the car, the holder's own turn taken off
-                var relative = NQ.Conjugate(Q(_carRoot.rotation)) * Q(source.rotation);
-                t.localRotation = U(NQ.Normalize(NQ.Conjugate(SpareTurn) * relative));
+                t.localScale = new Vector3(k, k, k);
+                t.localRotation = U(NQ.Identity);
                 t.localPosition = new Vector3(0f, 0f, 0f);
                 shell.SetActive(true);
                 // its middle on the holder: the middle of all its renderers' bounds together
@@ -1839,8 +1973,8 @@ namespace TestTrailer
                 var spare = new SpareCopy { Source = source, Sources = source.GetComponentsInChildren<MeshRenderer>(true), Copies = renderers };
                 _spares.Add(spare);
                 SpareBlocks(spare);
-                note = $"the car's own rear spare '{source.name}'{(source.gameObject.activeInHierarchy ? "" : " (not fitted)")}, drawn radius {radius:0.000} m " +
-                       $"({(tyre > 0.1f ? "its tyre's" : "its largest mesh's")}) scaled by {k:0.000}, {(spare.Road ? "the road wheel's block on it (not fitted, its own empty)" : "its own blocks")}, looked at every 2 s";
+                note = $"the car's own rear spare '{source.name}'{(source.gameObject.activeInHierarchy ? "" : " (not fitted)")}, own radius {radius:0.000} m " +
+                       $"({(tyre > 0.1f ? "its tyre's" : "its largest mesh's")}) scaled by {k:0.000}, {(spare.Road ? "the road wheel's block on it (not fitted, its own empty)" : "its own blocks")}, looked at every 2 s; upright on the trailer, its pose on the car not read";
                 return true;
             }
             catch (Exception e)
@@ -2206,6 +2340,42 @@ namespace TestTrailer
             return $"collisions with {added} terrain colliders ignored ({found} found)";
         }
 
+        // spec 48: parked, the body meets the ground again (0.0.47: only its wheels and stands held it up, so one tipped
+        // over its axle found nothing under its rear edge, went over and sank through the terrain). A trailer overlapping
+        // the ground comes out of it at 1 m/s (maxDepenetrationVelocity). A new rig is built at each hitching, so there is
+        // no way back to ignoring here.
+        private bool _meetsTerrain;
+
+        private string MeetTerrain()
+        {
+            if (_meetsTerrain || _ghost)
+                return "";
+            _meetsTerrain = true;
+            _pendingTerrain.Clear();
+            if (_terrain.Count == 0)
+                return "its body meets the terrain (parked)";
+            int back = 0;
+            try
+            {
+                var all = Object.FindObjectsOfType(Il2CppType.Of<TerrainCollider>());
+                for (int i = 0; all != null && i < all.Length; i++)
+                {
+                    var collider = all[i] != null ? all[i].TryCast<Collider>() : null;
+                    if (collider == null || _box == null || !_terrain.Contains(collider.GetInstanceID()))
+                        continue;
+                    Physics.IgnoreCollision(_box, collider, false);
+                    back++;
+                }
+                _terrain.Clear();
+                return $"its body meets the terrain again ({back} terrain colliders)";
+            }
+            catch (Exception e)
+            {
+                MelonLogger.Warning($"Test Trailer: the parked body does not meet the terrain ({e.GetType().Name}: {e.Message})");
+                return "the terrain still ignored";
+            }
+        }
+
         // Every 2 s: the ignore for colliders the car got since, the wheels' property blocks copied again; every frame:
         // a terrain collider a wheel stands on that is not ignored yet (no search of the scene after hitching)
         public void KeepIgnoring()
@@ -2220,6 +2390,8 @@ namespace TestTrailer
                     SpareBlocks(spare);
             }
             CopyDirt(now);
+            if (_meetsTerrain)
+                _pendingTerrain.Clear();
             if (_pendingTerrain.Count == 0 || _terrainFailed || _ignoreFailed || _box == null)
                 return;
             int added = 0;
@@ -2528,7 +2700,11 @@ namespace TestTrailer
             _steps++;
             _stepsTotal++;
             if (_held)
+            {
+                DropHold("held still");
                 return;
+            }
+            bool wasAsleep = _asleep;
             if (!_sleepBroken)
             {
                 try
@@ -2536,6 +2712,7 @@ namespace TestTrailer
                     if (Body.IsSleeping())
                     {
                         _asleep = true;
+                        _settle.Asleep(_clock.Elapsed.TotalSeconds);
                         return;
                     }
                 }
@@ -2545,6 +2722,8 @@ namespace TestTrailer
                 }
             }
             _asleep = false;
+            if (wasAsleep)
+                SettleStart(_clock.Elapsed.TotalSeconds, "woke", SettleTrace.AfterWake);
             float dt = Dt();
             _lastDt = dt;
             var position = N(Body.position);
@@ -2552,10 +2731,12 @@ namespace TestTrailer
             var up = N3.Transform(Up, rotation);
             var forward = N3.Transform(Forward, rotation);
             bool any = false;
+            HoldStep(up);
+            bool loadOnly = _hold != null;
             AntiRoll();
             foreach (var wheel in _wheels)
             {
-                wheel.Step(this, position, rotation, up, forward, dt, !OnRope);
+                wheel.Step(this, position, rotation, up, forward, dt, !OnRope, loadOnly);
                 any |= wheel.Grounded;
                 _standWheelSteps++;
                 if (wheel.Grounded && wheel.Sliding)
@@ -2565,7 +2746,7 @@ namespace TestTrailer
             {
                 // 0.0.26: on a rope the jockey wheel rolls (no stick point in the ground's plane)
                 bool onRope = OnRope;
-                _jockey.Rolling = onRope;
+                _jockey.Rolling = onRope || loadOnly;
                 // spec 33/34: once the rope is off, or it was pushed more than 2 m from where its leg was set (not in the first
                 // 5 s after parking), the leg is set to its stance when it is slow
                 if (_ropeWas && !onRope)
@@ -2588,6 +2769,8 @@ namespace TestTrailer
             }
             foreach (var stand in _stands)
                 stand.Step(this, position, rotation);
+            CalmStep();
+            SettleStep(dt, up, forward);
             float speed = Body.linearVelocity.magnitude;
             if (!any)
             {
@@ -2628,6 +2811,258 @@ namespace TestTrailer
         }
 
         private string _heldWhy;
+
+        // --- settling (spec 41) ---------------------------------------------------------------------------------------
+        // 60 s after parking and 30 s after each wake or the player's mark (the probe key): every 2 s how it moved and
+        // which contacts slid – the log's proof of a trailer that shakes or slides in place instead of settling
+        private readonly SettleTrace _settle = new();
+        private N3 _settleAt;
+        private NQ _settleRot = NQ.Identity;
+        // the time (Time.unscaledTimeAsDouble) of the player's last mark (Keys: the probe key), read by every parked trailer
+        // here; a trailer made after it does not take it
+        public static double MarkAt = double.NegativeInfinity;
+        private double _markSeen = MarkAt;
+
+        private void SettleStart(double now, string why, double seconds, bool parked = false)
+        {
+            if (Body == null)
+                return;
+            var rotation = Q(Body.rotation);
+            if (!_settle.Active(now))
+            {
+                _settleAt = N(Body.position);
+                _settleRot = rotation;
+            }
+            var v = N(Body.linearVelocity);
+            _settle.Start(now, why, seconds, N3.Dot(v, N3.Transform(Forward, rotation)), N3.Dot(v, N3.Transform(Right, rotation)));
+            if (parked)
+                _calmFrom = now;
+        }
+
+        // --- the joint handbrake (spec 43) --------------------------------------------------------------------------------
+        private ConfigurableJoint _hold;
+        private float _holdK, _holdMax, _holdOffset, _holdFull, _holdC, _holdYawK, _holdYawC, _holdFor = float.MaxValue, _holdShare;
+        private bool _holdSliding;
+        private int _holdFollows;
+        private string _holdTold;
+        private NQ _holdRot = NQ.Identity;
+        private float _holdYawReach;
+
+        // Every awake parked step, before the wheels: the joint made when it is wanted, taken away when not (off in the
+        // preferences, a rope on the trailer, held still, a guest's copy); past the grip its target dragged along
+        private void HoldStep(N3 up)
+        {
+            string not = !Mod.JointHandbrake.Value ? "off in the preferences (JointHandbrake false): the wheels' springs"
+                       : _ghost ? "a guest's copy"
+                       : OnRope ? "a rope pulls it: the wheels roll"
+                       : Body.isKinematic ? "held still"
+                       : N3.Transform(Up, Q(Body.rotation)).Y < ParkHold.UprightCos ? "it lies on its side"
+                       : _noGround > ParkHold.OffGround ? "no wheel on the ground" : null;
+            if (not != null)
+            {
+                DropHold(not);
+                return;
+            }
+            if (_hold == null && !MakeHold())
+                return;
+            // spec 48: made while it still rolled (a rope just off it), it takes hold over a second and a half
+            if (_holdShare < 1f)
+            {
+                _holdFor += _lastDt;
+                HoldDrives(ParkHold.Share(_holdFor));
+            }
+            var anchor = N(_go.transform.TransformPoint(_hold.anchor));
+            var target = N(_hold.connectedAnchor);
+            var offset = anchor - target;
+            offset -= up * N3.Dot(offset, up);
+            _holdOffset = offset.Length();
+            float reach = ParkHold.Reach(_holdK, _holdMax);
+            var move = ParkHold.Follow(offset, reach);
+            _holdSliding = move != N3.Zero;
+            if (_holdSliding)
+            {
+                _hold.connectedAnchor = U(target + move);
+                _holdFollows++;
+            }
+            // turned past its yaw grip (a car pushed it round): made again where it stands, not turned back
+            // (or leaning otherwise than when it was made: its pull along and across would point into the ground or out of it)
+            float yaw = Math.Abs(Yaw(_holdRot, Q(Body.rotation)));
+            if (yaw > ParkHold.FollowPast * _holdYawReach || N3.Dot(N3.Transform(Up, _holdRot), N3.Transform(Up, Q(Body.rotation))) < ParkHold.LeanCos)
+            {
+                int follows = _holdFollows + 1;
+                RemoveHold();
+                if (MakeHold(quiet: true))
+                    _holdFollows = follows;
+            }
+        }
+
+        private bool MakeHold(bool quiet = false)
+        {
+            try
+            {
+                float mass = Body.mass;
+                var com = Body.centerOfMass;
+                float grip = 0f;
+                int grounded = 0;
+                foreach (var wheel in _wheels)
+                    if (wheel.Grounded && wheel.PeakMu > 0f)
+                    {
+                        grip += wheel.PeakMu;
+                        grounded++;
+                    }
+                grip = grounded > 0 ? grip / grounded : ParkHold.Grip;
+                (_holdK, _holdC) = ParkHold.Gains(mass);
+                float c = _holdC;
+                _holdFull = _holdMax = ParkHold.MaxForce(mass, _gravity, grip);
+                float yawInertia = Math.Max(1f, Body.inertiaTensor.y);
+                var (ka, ca) = ParkHold.Gains(yawInertia);
+                (_holdYawK, _holdYawC) = (ka, ca);
+                float maxTorque = _holdMax * Layout.WheelX;
+                if (!quiet)
+                    _holdFor = Body.linearVelocity.magnitude > ParkHold.SoftFrom ? 0f : float.MaxValue;
+                _hold = _go.AddComponent<ConfigurableJoint>();
+                _hold.autoConfigureConnectedAnchor = false;
+                // at the ground under the centre of mass, where the tyres' grip acts
+                _hold.anchor = new Vector3(com.x, Layout.Ground, com.z);
+                _hold.axis = new Vector3(0f, 1f, 0f);             // joint X: up (yaw)
+                _hold.secondaryAxis = new Vector3(0f, 0f, 1f);    // joint Y: along; joint Z: across
+                _hold.connectedAnchor = _go.transform.TransformPoint(_hold.anchor);
+                _hold.xMotion = _hold.yMotion = _hold.zMotion = ConfigurableJointMotion.Free;
+                _hold.angularXMotion = _hold.angularYMotion = _hold.angularZMotion = ConfigurableJointMotion.Free;
+                _hold.rotationDriveMode = RotationDriveMode.XYAndZ;
+                HoldDrives(ParkHold.Share(_holdFor));
+                _hold.enableCollision = false;
+                _holdFollows = 0;
+                _holdRot = Q(Body.rotation);
+                _holdYawReach = Degrees(ParkHold.Reach(ka, maxTorque));
+                if (!quiet)
+                    Tell($"a joint holds it: along and across {_holdK:0} N/m and {c:0} N·s/m on {mass:0} kg (3 Hz, critically damped), " +
+                     $"each way at most {_holdMax:0} N (the tyres' peak grip {grip:0.00} on its weight; past it the trailer slides, " +
+                     $"the joint's point dragged along), yaw {ka:0} N·m/rad up to {maxTorque:0} N·m{(_holdShare < 1f ? $"; it still rolls at {Body.linearVelocity.magnitude:0.0} m/s: taking hold over {ParkHold.SoftSeconds} s" : "")}; the wheels and the jockey wheel give only their load");
+                return true;
+            }
+            catch (Exception e)
+            {
+                _hold = null;
+                Once.Warn("joint handbrake", $"handbrake: the joint could not be made ({e.Message}): the wheels' springs");
+                return false;
+            }
+        }
+
+        // The drives at a share of their most
+        private void HoldDrives(float share)
+        {
+            _holdShare = share;
+            _holdMax = _holdFull * share;
+            var drive = new JointDrive { positionSpring = _holdK, positionDamper = _holdC, maximumForce = _holdMax };
+            _hold.yDrive = drive;
+            _hold.zDrive = drive;
+            _hold.angularXDrive = new JointDrive { positionSpring = _holdYawK, positionDamper = _holdYawC, maximumForce = _holdMax * Layout.WheelX };
+        }
+
+        private void DropHold(string why)
+        {
+            if (_hold == null)
+                return;
+            RemoveHold();
+            Tell($"the joint let go: {why}{(_holdFollows > 0 ? $" (it slid in {_holdFollows} steps while held)" : "")}");
+        }
+
+        private void RemoveHold()
+        {
+            try
+            {
+                // its drives off at once: Destroy takes it away only at the frame's end
+                var none = new JointDrive { positionSpring = 0f, positionDamper = 0f, maximumForce = 0f };
+                _hold.yDrive = none;
+                _hold.zDrive = none;
+                _hold.angularXDrive = none;
+                Object.Destroy(_hold);
+            }
+            catch (Exception)
+            {
+                // gone with the trailer
+            }
+            _hold = null;
+            _holdOffset = 0f;
+            _holdSliding = false;
+        }
+
+        private void Tell(string what)
+        {
+            if (what == _holdTold)
+                return;
+            _holdTold = what;
+            MelonLogger.Msg($"Test Trailer: handbrake: {what}");
+        }
+
+        // Spec 42: the first 3 s parked, a drag against its motion and turning (Calm), fading out; none on a rope
+        private double _calmFrom = double.NegativeInfinity;
+        private float _calmRate;
+
+        private void CalmStep()
+        {
+            _calmRate = 0f;
+            if (OnRope)
+                return;
+            var v = Body.linearVelocity;
+            float rate = Calm.Rate(_clock.Elapsed.TotalSeconds - _calmFrom, v.magnitude);
+            // nothing to calm: no force, so it can fall asleep
+            if (rate <= 0f || v.magnitude < 0.005f && Body.angularVelocity.magnitude < 0.005f)
+                return;
+            _calmRate = rate;
+            Body.AddForce(v * -rate, ForceMode.Acceleration);
+            Body.AddTorque(Body.angularVelocity * -rate, ForceMode.Acceleration);
+        }
+
+        private void SettleStep(float dt, N3 up, N3 forward)
+        {
+            if (!_settle.Active(_clock.Elapsed.TotalSeconds))
+                return;
+            var v = N(Body.linearVelocity);
+            var right = N3.Cross(up, forward);
+            float yawRate = Degrees(N3.Dot(N(Body.angularVelocity), up));
+            var rotation = Q(Body.rotation);
+            _settle.Step(dt, N3.Dot(v, forward), N3.Dot(v, right), yawRate, Pitch(rotation), Roll(rotation));
+            foreach (var wheel in _wheels)
+                _settle.Touch(wheel.Name, wheel.Grounded, wheel.Grounded && wheel.Sliding, wheel.PlaneForce,
+                              (float)Math.Sqrt(wheel.Offset * wheel.Offset + wheel.Along * wheel.Along), wheel.Force);
+            if (_jockey != null)
+                _settle.Touch("jockey", _jockey.Grounded, _jockey.Grounded && _jockey.Sliding, _jockey.PlaneForce, _jockey.Offset, _jockey.Force);
+            foreach (var stand in _stands)
+                if (stand.Down)
+                    _settle.Touch($"stand {stand.Name}", stand.Force > 0f, stand.Sliding, stand.PlaneForce, stand.Held, stand.Force);
+            if (_hold != null)
+                _settle.Touch("joint", true, _holdSliding, Math.Min(_holdK * _holdOffset, _holdMax), _holdOffset);
+        }
+
+        private void SettleFrame(double now)
+        {
+            if (Body == null)
+                return;
+            bool marked = MarkAt > _markSeen;
+            if (marked)
+            {
+                _markSeen = MarkAt;
+                SettleStart(now, "the player's mark", SettleTrace.AfterWake);
+            }
+            if (!_settle.Started)
+                return;
+            var position = N(Body.position);
+            var rotation = Q(Body.rotation);
+            var forward = N3.Transform(Forward, rotation);
+            var right = N3.Transform(Right, rotation);
+            var moved = position - _settleAt;
+            string line = _settle.Line(now, N3.Dot(moved, forward), N3.Dot(moved, right), Yaw(_settleRot, rotation),
+                                       (_held ? "held" : _asleep ? "asleep" : "awake") + (_calmRate > 0f ? $", calmed {_calmRate:0.0}/s" : ""), marked);
+            if (line == null)
+                return;
+            _settleAt = position;
+            _settleRot = rotation;
+            foreach (var one in line.Split('\n'))
+                if (one.Length > 0)
+                    MelonLogger.Msg(one);
+        }
 
         // --- standing (spec 15) ---------------------------------------------------------------------------------------
         // A hitched trailer whose car stands (under 0.1 m/s), and a parked one: once a minute (and when a parked one wakes)
@@ -2831,19 +3266,19 @@ namespace TestTrailer
                 return "the car is gone";
             if (_overload >= OverloadSeconds)
                 return $"the hitch force stayed over {OverloadTimes} times the trailer's weight ({OverloadTimes * Preset.Mass * _gravity / 1000f:0.0} kN) for {OverloadSeconds} s";
-            // spec 32: only falling – sitting on its belly on a rock it stays on the car
-            if (Stranded.Falling(_noGround, Body.linearVelocity.y))
+            // spec 32: only falling – sitting on its belly on a rock it stays on the car; spec 59: and with no ground under it
+            // at all (off a cliff with the car it falls onto the ground below, on the ball)
+            if (Stranded.Falling(_noGround, Body.linearVelocity.y) && !LongGround(N(Body.worldCenterOfMass), out _))
                 return $"no wheel on the ground for {NoGroundSeconds} s, falling ({-Body.linearVelocity.y:0.0} m/s down)";
             var car = Q(_carRoot.rotation);
             var trailer = Q(_go.transform.rotation);
-            float yaw = Math.Abs(Yaw(car, trailer));
-            if (yaw > Jackknife)
+            if (TurnOver.Yaw(car, trailer, out float yaw) && yaw > Jackknife)
                 return $"jackknifed ({yaw:0}° between car and trailer, past the soft stop at {YawSoftFrom:0}°)";
-            float trailerTilt = Tilt(trailer), carTilt = Tilt(car);
-            if (trailerTilt > MaxTilt)
-                return $"the trailer turned over ({trailerTilt:0}° off upright)";
-            if (carTilt > MaxTilt)
-                return $"the car turned over ({carTilt:0}° off upright)";
+            // spec 54: on its side or its roof, not pitched however steeply (0.0.54: any 60° off upright)
+            if (TurnOver.Over(trailer, out string trailerHow))
+                return $"the trailer turned over ({trailerHow})";
+            if (TurnOver.Over(car, out string carHow))
+                return $"the car turned over ({carHow})";
             float drop = _carRoot.TransformPoint(U(_hitchCar)).y - _go.transform.position.y;
             if (drop > MaxDrop)
                 return $"the trailer's coupling fell {drop:0.0} m below the car's hitch";
@@ -2873,25 +3308,24 @@ namespace TestTrailer
             {
                 var v = Body.linearVelocity;
                 var back = _settledBase - N3.Transform(new N3(0f, Layout.Ground, 0f), _settledRot);
+                DropHold("put back after a jump");
                 MelonLogger.Warning($"Test Trailer: the parked trailer jumped {N3.Distance(now3, _guardPos):0.0} m in one frame (from {Measure.F(_guardPos)} to {Measure.F(now3)}, " +
                                     $"{v.magnitude:0} m/s, spin {Body.angularVelocity.magnitude:0.0} rad/s{(OnRope ? ", a rope on it" : "")}): a physics fault – put back where it stood settled " +
                                     $"{Now - SettledAt:0} s ago at {Measure.F(back)}, held until the ground answers");
-                Body.isKinematic = true;
-                _held = true;
-                _heldWhy = "put back after a jump";
-                Body.position = U(back);
-                Body.rotation = U(_settledRot);
-                _go.transform.SetPositionAndRotation(U(back), U(_settledRot));
-                _lastGroundY = back.Y;
-                _noGround = 0f;
-                if (_jockey != null)
-                    _jockey.Armed = false;
-                _guardSet = false;
+                PutBack(back, _settledRot, "put back after a jump");
                 return null;
             }
             _guardPos = now3;
             _guardSet = true;
             float tilt = Tilt(Q(Body.rotation));
+            if (UnderGround(out string under) && Rescue(under))
+                return null;
+            if (tilt < MaxTilt && _noGround <= 0f && !_asleep && OpenSky(now3 + N3.Transform(new N3(0f, Layout.Ground, 0f), Q(Body.rotation))))
+            {
+                _groundedAt = now3;
+                _groundedRot = Q(Body.rotation);
+                _groundedSet = true;
+            }
             if (tilt > MaxTilt)
             {
                 // spec 24 and 32: put back on its wheels on a free place; none – it stays lying, tried again later
@@ -2899,14 +3333,20 @@ namespace TestTrailer
                     return null;
                 string righted = Upright(tilt);
                 _lastGroundY = Body.position.y;
-                _noGround = 0f;
                 MelonLogger.Msg($"Test Trailer: the parked trailer turned over{righted}");
                 return null;
             }
             float y = Body.position.y;
+            // spec 59: falling is rescued only with no ground under it at all; off a cliff onto the ground below it lands
+            // there (0.0.55 before put it back on top: 4 times in Latest (109).log, 13.6 m and the like over the ground below)
+            bool falling = Stranded.Falling(_noGround, Body.linearVelocity.y) && !LongGround(N(Body.worldCenterOfMass), out _);
+            if (y < _lastGroundY - MaxDrop && Rescue($"fell through the ground ({_lastGroundY - y:0.0} m below where it last stood)"))
+                return null;
+            if (falling && Rescue($"is falling with no ground under it ({-Body.linearVelocity.y:0.0} m/s down)"))
+                return null;
             if (y < _lastGroundY - MaxDrop)
                 return $"the parked trailer fell through the ground ({_lastGroundY - y:0.0} m below where it last stood)";
-            if (Stranded.Falling(_noGround, Body.linearVelocity.y))
+            if (falling)
                 return $"no wheel of the parked trailer on the ground for {NoGroundSeconds} s, falling ({-Body.linearVelocity.y:0.0} m/s down)";
             return null;
         }
@@ -2923,6 +3363,7 @@ namespace TestTrailer
                 FreeJoint();
                 _parked = true;
             }
+            string meets = MeetTerrain();
             ParkRequest = null;
             _closing = false;
             if (_joint != null)
@@ -2946,6 +3387,7 @@ namespace TestTrailer
             }
             _carIgnorePending = _ignoredColliders.Count > 0;
             _parkedAt = _clock.Elapsed.TotalSeconds;
+            SettleStart(_parkedAt, why.Length > 40 ? why.Substring(0, 40) : why, SettleTrace.Window, true);
             _noGround = 0f;
             _still = 0f;
             _lastGroundY = Body.position.y;
@@ -2960,7 +3402,132 @@ namespace TestTrailer
             MelonLogger.Msg($"Test Trailer: parked at {Measure.F(position)}, " +
                             (armed ? $"jockey wheel on '{GroundName(_jockey.GroundId)}' ({_jockey.Rest:0.00} m under its clamp, the coupling held at that height; {_jockey.Describe()})"
                                 : "the jockey wheel set once the ground answers") +
-                            $"; handbrake on (each wheel's stick point held along as well as across); asleep when still – {why}{righted}");
+                            $"; handbrake on (each wheel's stick point held along as well as across); {meets}; asleep when still – {why}{righted}");
+        }
+
+        // Moved to a place, held still until the ground answers. The joint handbrake goes first (spec 48: 0.0.47's put-back
+        // was held and let go in one frame, no step between, so the joint stayed tied to the old place and tore at it).
+        private void PutBack(N3 at, NQ rotation, string why)
+        {
+            DropHold(why);
+            Body.isKinematic = true;
+            _held = true;
+            _heldWhy = why;
+            Body.position = U(at);
+            Body.rotation = U(rotation);
+            _go.transform.SetPositionAndRotation(U(at), U(rotation));
+            _lastGroundY = at.Y;
+            _noGround = 0f;
+            if (_jockey != null)
+                _jockey.Armed = false;
+            _guardSet = false;
+        }
+
+        // spec 48: a trailer under the ground (never taken away for it) goes back where it last stood settled, or where its
+        // wheels last stood on the ground; three times a minute at most. False: no such place, or the fourth time.
+        private readonly Rescues _rescues = new();
+        private N3 _groundedAt;
+        private NQ _groundedRot = NQ.Identity;
+        private bool _groundedSet;
+        private double _nextUnderLook;
+
+        private bool Rescue(string why)
+        {
+            bool settled = SettledAt > double.NegativeInfinity;
+            if (!_rescues.Take(_clock.Elapsed.TotalSeconds))
+                return false;
+            var was = N(Body.position);
+            // spec 55: no place to go back to, or that place itself under the world (a pose kept before 0.0.55) – out onto
+            // the ground on top, where it is
+            if (!settled && !_groundedSet)
+                return LiftOut(why, "no place where it stood before");
+            var rot = settled ? _settledRot : _groundedRot;
+            var at = settled ? _settledBase - N3.Transform(new N3(0f, Layout.Ground, 0f), rot) : _groundedAt;
+            if (BuriedAt(at + N3.Transform(new N3(0f, Layout.Ground, 0f), rot), out _, out string backHow))
+                return LiftOut(why, $"where it stood before is {backHow}");
+            // spec 59: not into a car standing there now (Latest (109).log, 07:28:44: put back into the car that had pushed it off)
+            if (!Room(rot, at, out string taken, true))
+                return LiftOut(why, $"where it stood before is taken ({taken} in the way)");
+            MelonLogger.Msg($"Test Trailer: the parked trailer {why} at {Measure.F(was)}: put back where it last stood " +
+                            $"{(settled ? $"settled {Now - SettledAt:0} s ago" : "on its wheels")}, {Measure.F(at)} ({N3.Distance(was, at):0.0} m away), held until the ground answers");
+            PutBack(at, rot, "put back on the ground");
+            return true;
+        }
+
+        // spec 55: upright, its heading kept, onto the ground on top of where it is; false when there is none
+        private bool LiftOut(string why, string because)
+        {
+            var was = N(Body.position);
+            var ahead = N3.Transform(Forward, Q(Body.rotation));
+            ahead.Y = 0f;
+            float heading = ahead.LengthSquared() > 1e-6f ? (float)Math.Atan2(ahead.X, ahead.Z) : 0f;
+            var upright = NQ.CreateFromAxisAngle(Up, heading);
+            // spec 59: on a free place – where it is, then 0.5 … 2 m aside (Pure/FreePlace), nothing in the way, cars counted
+            var tries = FreePlace.Tries(N3.Transform(Right, upright), N3.Transform(Forward, upright));
+            N3 at = was;
+            NQ turned = upright;
+            string how = null, aboveWhy = null, blocker = null;
+            bool Fits(N3 t)
+            {
+                if (!FromAbove(was + t, upright, out var a, out var r, out string h, true, true))
+                {
+                    aboveWhy ??= h;
+                    return false;
+                }
+                if (!Room(r, a, out string b, true))
+                {
+                    blocker ??= b;
+                    return false;
+                }
+                at = a;
+                turned = r;
+                how = h;
+                return true;
+            }
+            int found = FreePlace.First(tries, Fits);
+            if (found < 0)
+            {
+                MelonLogger.Msg($"Test Trailer: the parked trailer {why} at {Measure.F(was)}; {because}, and no free ground on top to put it on " +
+                                $"({(blocker != null ? $"{blocker} in the way" : "")}{(blocker != null && aboveWhy != null ? "; " : "")}{aboveWhy ?? ""})");
+                return false;
+            }
+            string aside = tries[found] == N3.Zero ? "" : $", {tries[found].Length():0.0} m aside to a free place";
+            MelonLogger.Msg($"Test Trailer: the parked trailer {why} at {Measure.F(was)}; {because}: put on the ground on top of it, {how}{aside}; held until the ground answers");
+            PutBack(at, turned, "put back on the ground");
+            return true;
+        }
+
+        // Under the ground: no wheel on it for a second, and the terrain over its centre of mass or nothing at all under it
+        // spec 55: also standing on its wheels under the terrain or inside a rock (on rocks inside a hill, Latest (107).log),
+        // and the terrain looked for up to 120 m over it (it was 40 m: the hill's top 40–42 m over a trailer was missed)
+        private bool UnderGround(out string how)
+        {
+            how = null;
+            double now = _clock.Elapsed.TotalSeconds;
+            if (now < _nextUnderLook)
+                return false;
+            _nextUnderLook = now + 0.5;
+            if (_noGround < 1f)
+            {
+                if (_noGround > 0f || OpenSky(N(Body.position) + N3.Transform(new N3(0f, Layout.Ground, 0f), Q(Body.rotation))))
+                    return false;
+                how = $"stands {_skyHow}";
+                return true;
+            }
+            var centre = N(Body.worldCenterOfMass);
+            const float over = SkyFrom;
+            int count = Scene.Raycast(U(centre + new N3(0f, over, 0f)), U(new N3(0f, -1f, 0f)), _aboveHits, over, GroundMask, QueryTriggerInteraction.Ignore);
+            for (int i = 0; i < count && i < _aboveHits.Length; i++)
+            {
+                var collider = _aboveHits[i].collider;
+                if (collider == null || collider.TryCast<TerrainCollider>() == null)
+                    continue;
+                how = $"went under the ground ({over - _aboveHits[i].m_Distance:0.0} m of it over its middle)";
+                return true;
+            }
+            if (!LongGround(centre, out _))
+                how = "went under the ground (none under it)";
+            return how != null;
         }
 
         // Turned over: upright where it is, its heading kept, its wheels on the ground under it, held until that answers
@@ -2982,9 +3549,10 @@ namespace TestTrailer
             N3 at = position;
             NQ turned = upright;
             string aboveWhy = null, blocker = null;
-            int found = FreePlace.First(tries, t =>
+            bool lift = false;
+            bool Fits(N3 t)
             {
-                if (!FromAbove(position + t, upright, out var a, out var r, out string how, true))
+                if (!FromAbove(position + t, upright, out var a, out var r, out string how, true, lift))
                 {
                     aboveWhy ??= how;
                     return false;
@@ -2997,7 +3565,14 @@ namespace TestTrailer
                 at = a;
                 turned = r;
                 return true;
-            });
+            }
+            // spec 55: first where it lay, on its own level; only then out of a hill or a rock onto the ground on top
+            int found = FreePlace.First(tries, Fits);
+            if (found < 0)
+            {
+                lift = true;
+                found = FreePlace.First(tries, Fits);
+            }
             double clock = _clock.Elapsed.TotalSeconds;
             if (found < 0)
             {
@@ -3010,15 +3585,7 @@ namespace TestTrailer
             var shift = tries[found];
             string placedHow = shift == N3.Zero ? "on the ground found from above under every wheel"
                 : $"on the ground found from above under every wheel, {shift.Length():0.0} m aside to a free place{(blocker != null ? $" ({blocker} in the way where it lay)" : "")}";
-            upright = turned;
-            Body.isKinematic = true;
-            _held = true;
-            _heldWhy = "put back on its wheels";
-            Body.position = U(at);
-            Body.rotation = U(upright);
-            _go.transform.SetPositionAndRotation(U(at), U(upright));
-            if (_jockey != null)
-                _jockey.Armed = false;
+            PutBack(at, turned, "put back on its wheels");
             return $"; it lay {tilt:0}° off upright: put back on its wheels, its heading kept, {placedHow}; held until the ground answers";
         }
 
@@ -3031,6 +3598,7 @@ namespace TestTrailer
             Settle();
             // 0.0.26: on a rope the stands stay up (they held it by 3.9 kN each and went down again at every pause)
             StandsFrame(!OnRope);
+            SettleFrame(now);
             if (_held && now >= _nextGroundLook)
             {
                 _nextGroundLook = now + 0.5;
@@ -3038,6 +3606,7 @@ namespace TestTrailer
                 {
                     _held = false;
                     Body.isKinematic = false;
+                    Body.linearVelocity = Body.angularVelocity = Vector3.zero;
                     try
                     {
                         Body.WakeUp();
@@ -3050,11 +3619,11 @@ namespace TestTrailer
                     // the fall, if the ground is lower than its wheels, measured from that ground
                     _lastGroundY = Math.Min(position.Y, lowest - Layout.Ground);
                     // spec 34: put back on its wheels – the leg set to its stance (the coupling at the ball's height)
-                    bool level = _heldWhy == "put back on its wheels" || _heldWhy == "put back after a jump";
+                    bool level = _heldWhy == "put back on its wheels" || _heldWhy is "put back after a jump" or "put back on the ground";
                     bool armed = _jockey != null && (level ? _jockey.Stance(this, position, Q(Body.rotation), Layout.Ground) : _jockey.Arm(this, position, Q(Body.rotation)));
                     if (armed)
                         _jockeyArmedAt = position;
-                    MelonLogger.Msg($"Test Trailer: let go: the ground under all its wheels answers ({_heldWhy ?? "held"}; the lowest {position.Y - Layout.Ground - lowest:0.00} m under where its wheels stand); " +
+                    MelonLogger.Msg($"Test Trailer: let go: the ground under all its wheels answers ({_heldWhy ?? "held"}; the lowest {position.Y + Layout.Ground - lowest:0.00} m under the ground at its coupling); " +
                                     (armed ? $"jockey wheel on '{GroundName(_jockey.GroundId)}', {_jockey.Rest:0.00} m under its clamp" : "the jockey wheel finds no ground: the coupling rests on the drawbar"));
                     _heldWhy = null;
                 }
@@ -3073,7 +3642,7 @@ namespace TestTrailer
                         // none of its own long rays finds ground (it may stand in a rock): forced onto the ground from above,
                         // then out of anything it would stand in; some do: only when the kept height is more than 0.3 m off
                         bool none = NoWheelAnswers();
-                        bool placedAbove = FromAbove(N(Body.position), Q(Body.rotation), out var at, out var turn, out string how, none);
+                        bool placedAbove = FromAbove(N(Body.position), Q(Body.rotation), out var at, out var turn, out string how, none, lift: true);
                         if (placedAbove && !FreeSpot(ref at, turn, out string blocked))
                             how += $"; no free place within 2 m ({blocked} in the way)";
                         if (!placedAbove && how != null && how != _aboveTold)
@@ -3125,7 +3694,8 @@ namespace TestTrailer
         private const float AboveFrom = 30f, AboveReach = 60f, AboveOff = 0.3f, AboveWindow = 3f;
         private readonly Il2CppStructArray<RaycastHit> _aboveHits = new(64);
 
-        private bool Ground(N3 at, out float y, out string why)
+        // lift (spec 55): a spot under the terrain or inside a rock goes onto the ground on top; without it, no ground
+        private bool Ground(N3 at, out float y, out string why, bool lift = false)
         {
             y = 0f;
             why = null;
@@ -3160,6 +3730,13 @@ namespace TestTrailer
             }
             if (heights.Count == 0)
             {
+                // spec 55: nothing near a trailer inside a hill – the ground on top of it
+                if (lift && BuriedAt(at, out float surface, out string buriedHow) && !float.IsNaN(surface) && surface > at.Y)
+                {
+                    _lifted ??= $"{buriedHow}: lifted {surface - at.Y:0.0} m onto the ground on top";
+                    y = surface;
+                    return true;
+                }
                 why = hits == 0 ? "no hit at all from above" : $"{hits} hits from above, none ground within {AboveWindow} m over the kept height ({above} higher)";
                 return false;
             }
@@ -3175,16 +3752,119 @@ namespace TestTrailer
                     terrainAbove = height;
             }
             y = Math.Abs(nearest - at.Y) <= AboveOff || float.IsNaN(terrainAbove) ? nearest : terrainAbove;
+            // spec 55: the ground chosen under the terrain or inside a rock – onto the ground on top, or none
+            if (BuriedAt(new N3(at.X, y, at.Z), out float onTop, out string buried))
+            {
+                if (!lift || float.IsNaN(onTop) || onTop <= y)
+                {
+                    why = $"the ground found is {buried}";
+                    return false;
+                }
+                _lifted ??= $"{buried}: lifted {onTop - y:0.0} m onto the ground on top";
+                y = onTop;
+            }
             return true;
         }
 
+        // --- under the world (spec 55, Pure/Buried) ---------------------------------------------------------------------
+        // One ray from 120 m over a spot down to it, the terrain and the rocks it meets; for a rock over the spot, a ray
+        // from the spot straight up tells an overhang (met from below) from the inside of the rock (not met)
+        private const float SkyFrom = 120f;
+        private readonly Il2CppStructArray<RaycastHit> _skyHits = new(64);
+        private readonly Il2CppStructArray<RaycastHit> _upHits = new(32);
+        private readonly List<Buried.Hit> _buriedHits = new();
+        private readonly List<int> _buriedIds = new();
+        private readonly HashSet<int> _seenFromBelow = new();
+        private int _rockMask = -1;
+        private string _lifted;
+
+        private bool BuriedAt(N3 spot, out float top, out string how)
+        {
+            top = float.NaN;
+            how = null;
+            if (_rockMask < 0)
+            {
+                _rockMask = 0;
+                foreach (var name in new[] { "Rock", "CampableRock" })
+                {
+                    int layer = LayerMask.NameToLayer(name);
+                    if (layer >= 0)
+                        _rockMask |= 1 << layer;
+                }
+            }
+            _buriedHits.Clear();
+            _buriedIds.Clear();
+            float from = spot.Y + SkyFrom;
+            int count = Scene.Raycast(U(new N3(spot.X, from, spot.Z)), U(new N3(0f, -1f, 0f)), _skyHits, SkyFrom, GroundMask, QueryTriggerInteraction.Ignore);
+            float rockHighest = float.NaN;
+            for (int i = 0; i < count && i < _skyHits.Length; i++)
+            {
+                var hit = _skyHits[i];
+                var collider = hit.collider;
+                if (collider == null)
+                    continue;
+                bool terrain = collider.TryCast<TerrainCollider>() != null;
+                bool rock = !terrain && (_rockMask & (1 << collider.gameObject.layer)) != 0;
+                if (!terrain && !rock)
+                    continue;
+                float height = from - hit.m_Distance;
+                _buriedHits.Add(new Buried.Hit
+                {
+                    Height = height,
+                    Kind = terrain ? Buried.Kind.Terrain : Buried.Kind.Rock,
+                    Ground = hit.m_Normal.y >= 0.5f && IsGround(hit),
+                });
+                _buriedIds.Add(hit.m_Collider);
+                if (rock && height > spot.Y + Buried.Over)
+                    rockHighest = float.IsNaN(rockHighest) ? height : Math.Max(rockHighest, height);
+            }
+            if (!float.IsNaN(rockHighest))
+            {
+                _seenFromBelow.Clear();
+                float up = rockHighest - spot.Y;
+                int above = Scene.Raycast(U(spot + new N3(0f, 0.3f, 0f)), U(new N3(0f, 1f, 0f)), _upHits, up, _rockMask, QueryTriggerInteraction.Ignore);
+                for (int i = 0; i < above && i < _upHits.Length; i++)
+                    _seenFromBelow.Add(_upHits[i].m_Collider);
+                for (int i = 0; i < _buriedHits.Count; i++)
+                {
+                    var hit = _buriedHits[i];
+                    hit.FromBelow = _seenFromBelow.Contains(_buriedIds[i]);
+                    _buriedHits[i] = hit;
+                }
+            }
+            return Buried.At(spot.Y, _buriedHits, out top, out how);
+        }
+
+        // Whether a spot is under the open sky, for the poses a rescue goes back to (the settled one, the last on its
+        // wheels): asked again only once it has moved 0.25 m; the first refusal of each kind said
+        private N3 _skyAt;
+        private bool _skySet, _skyOk = true;
+        private string _skyHow, _skyTold;
+
+        private bool OpenSky(N3 spot)
+        {
+            if (_skySet && N3.DistanceSquared(spot, _skyAt) < 0.0625f)
+                return _skyOk;
+            _skySet = true;
+            _skyAt = spot;
+            _skyOk = !BuriedAt(spot, out _, out _skyHow);
+            if (!_skyOk && _skyHow != _skyTold)
+            {
+                _skyTold = _skyHow;
+                MelonLogger.Msg($"Test Trailer: where it stands now, {Measure.F(spot)}, is {_skyHow}: not kept as a place to go back to");
+            }
+            return _skyOk;
+        }
+
         // force: placed on the found ground even when it is within 0.3 m (righting, a trailer stuck in something)
-        private bool FromAbove(N3 origin, NQ rotation, out N3 placedAt, out NQ placedRot, out string how, bool force = false)
+        // lift (spec 55): out of the terrain or a rock onto the ground on top (see Ground)
+        private bool FromAbove(N3 origin, NQ rotation, out N3 placedAt, out NQ placedRot, out string how, bool force = false, bool lift = false)
         {
             placedAt = origin;
             placedRot = rotation;
+            _lifted = null;
             var basePoint = origin + N3.Transform(new N3(0f, Layout.Ground, 0f), rotation);
-            if (!Ground(basePoint, out float groundY, out how))
+            if (!Ground(basePoint, out float groundY, out how, lift))
             {
                 how = $"no ground from above under the coupling: {how}";
                 return false;
@@ -3210,7 +3890,7 @@ namespace TestTrailer
                 foreach (var wheel in _wheels)
                 {
                     var contact = o + N3.Transform(wheel.RestContact, turn);
-                    float rise = Ground(contact, out float y, out _) ? y - contact.Y : 0f;
+                    float rise = Ground(contact, out float y, out _, lift) ? y - contact.Y : 0f;
                     sum += rise;
                     sumZ += wheel.RestContact.Z;
                     if (wheel.Mount.X < 0f)
@@ -3231,14 +3911,17 @@ namespace TestTrailer
             // hanging at most its travel; else the whole trailer lifted until the highest wheel just touches, to settle
             float worst = float.MinValue;
             string misfit = null;
-            foreach (var wheel in _wheels)
+            var wheelGround = new float[_wheels.Length];
+            for (int w = 0; w < _wheels.Length; w++)
             {
+                var wheel = _wheels[w];
                 var contact = finalAt + N3.Transform(wheel.RestContact, finalRot);
-                if (!Ground(contact, out float y, out string missing))
+                if (!Ground(contact, out float y, out string missing, lift))
                 {
                     how = $"not placed from above: the {wheel.Name} wheel's ground not found ({missing})";
                     return false;
                 }
+                wheelGround[w] = y;
                 float rise = y - contact.Y;
                 worst = Math.Max(worst, rise);
                 if (rise > Wheel.StartRoom || rise < -wheel.Travel)
@@ -3252,10 +3935,23 @@ namespace TestTrailer
                 finalAt += new N3(0f, Math.Max(0f, worst), 0f);
                 fit = $"{misfit}: lifted {Math.Max(0f, worst):0.00} m so the highest wheel just touches, to settle";
             }
+            // spec 55: each wheel's own long ray – the one that lets a held trailer go – must find that ground too, not one
+            // far lower (Latest (107).log: put back on an edge with the lowest 7–24 m under the coupling's ground, it fell)
+            for (int w = 0; w < _wheels.Length; w++)
+            {
+                var wheel = _wheels[w];
+                bool found = LongGround(finalAt + N3.Transform(wheel.Mount, finalRot), out float own);
+                if (!Buried.WheelAgrees(wheelGround[w], found, own))
+                {
+                    how = $"not placed from above: the {wheel.Name} wheel's own ray finds {(found ? $"ground {wheelGround[w] - own:0.0} m lower than the ground found from above" : "no ground")} (an edge or a hole)";
+                    return false;
+                }
+            }
             placedAt = finalAt;
             placedRot = finalRot;
             how = $"the kept height was {Math.Abs(off):0.00} m {(off > 0f ? "under" : "over")} the ground found from above; placed on it " +
-                  $"(the ground under the coupling at {groundY:0.00}, {fit}, pitch {pitch:+0.0;-0.0;0.0}°, roll {roll:+0.0;-0.0;0.0}°)";
+                  $"(the ground under the coupling at {groundY:0.00}, {fit}, pitch {pitch:+0.0;-0.0;0.0}°, roll {roll:+0.0;-0.0;0.0}°)" +
+                  (_lifted != null ? $"; {_lifted}" : "");
             return true;
         }
 
@@ -3333,7 +4029,11 @@ namespace TestTrailer
             _stillFor += Time.deltaTime;
             if (!_asleep && _stillFor < 1f)
                 return;
-            _settledBase = LastCoupling + N3.Transform(new N3(0f, Layout.Ground, 0f), LastRotation);
+            var settledBase = LastCoupling + N3.Transform(new N3(0f, Layout.Ground, 0f), LastRotation);
+            // spec 55: standing inside a hill or a rock is no place to go back to
+            if (!OpenSky(settledBase))
+                return;
+            _settledBase = settledBase;
             _settledRot = LastRotation;
             SettledAt = Now;
             SettledWhen = DateTime.Now;
@@ -3785,6 +4485,8 @@ namespace TestTrailer
         {
             // The wheels: each turned on by this frame's ground speed at it (smooth at any frame rate), about the axle
             float frame = Time.deltaTime;
+            _flaps?.Follow(_carRoot, _clock.Elapsed.TotalSeconds);
+            _flaps?.Move(trailerPos, trailerRot, frame);
             var forward = N3.Transform(Forward, trailerRot);
             foreach (var wheel in _wheels)
             {
@@ -3845,6 +4547,7 @@ namespace TestTrailer
         private bool _ghost, _ghostStarted;
         private N3 _ghostFrom, _ghostTo, _ghostAt, _ghostAxle;
         private NQ _ghostFromRot = NQ.Identity, _ghostToRot = NQ.Identity, _ghostRot = NQ.Identity;
+        private readonly CopyRide _ride = new();
         private float _ghostEase = 1f, _groundLeft = float.NaN, _groundRight = float.NaN;
         private const float EaseSeconds = 0.2f;
 
@@ -3867,8 +4570,8 @@ namespace TestTrailer
 
         // Every drawn frame on a guest. Parked: eased to the host's pose. Behind a car: the coupling on the drawn car's hitch,
         // the axle following the coupling's path as on a trailing arm (it moves only along the trailer's own length), its
-        // height and the roll from rays to the ground under its two wheels, the pitch from coupling and axle; the wheels
-        // turning at the axle's speed; the lamps following that car as this game shows it
+        // height and the roll from rays to the ground under its wheels, carried on their springs (CopyRide), the pitch from
+        // coupling and axle; the wheels on the ground, turning at the axle's speed; the lamps following that car as this game shows it
         public void DrawGhost()
         {
             if (_look == null)
@@ -3877,6 +4580,7 @@ namespace TestTrailer
             N3 pos;
             NQ rot;
             float? speed = null;
+            bool known = false;
             if (_parked)
             {
                 _ghostEase = Math.Min(1f, _ghostEase + frame / EaseSeconds);
@@ -3904,10 +4608,21 @@ namespace TestTrailer
                 var axle = coupling + back * arm;
                 var ahead = -back;
                 var right = N3.Cross(Up, ahead);
-                if (Below(axle - right * Layout.WheelX + new N3(0f, 2.5f, 0f), new N3(0f, -1f, 0f), 6f, out float dl))
-                    _groundLeft = axle.Y + 2.5f - dl;
-                if (Below(axle + right * Layout.WheelX + new N3(0f, 2.5f, 0f), new N3(0f, -1f, 0f), 6f, out float dr))
-                    _groundRight = axle.Y + 2.5f - dr;
+                // the ground under each side's wheels, and the springs' ride over it (spec 52)
+                float sumLeft = 0f, sumRight = 0f;
+                int onLeft = 0, onRight = 0;
+                foreach (var wheel in _wheels)
+                {
+                    var above = coupling + ahead * wheel.Mount.Z + right * wheel.Mount.X + new N3(0f, 2.5f, 0f);
+                    if (!Below(above, new N3(0f, -1f, 0f), 6f, out float down))
+                        continue;
+                    if (wheel.Mount.X < 0f) { sumLeft += above.Y - down; onLeft++; }
+                    else { sumRight += above.Y - down; onRight++; }
+                }
+                known = onLeft + onRight > 0;
+                var spring = _wheels[0];
+                (_groundLeft, _groundRight) = _ride.Step(onLeft > 0 ? sumLeft / onLeft : float.NaN, onRight > 0 ? sumRight / onRight : float.NaN,
+                    frame, spring.SpringOmega, Wheel.BumpRise, spring.StaticCompression);
                 float left = float.IsNaN(_groundLeft) ? coupling.Y + Layout.Ground : _groundLeft;
                 float rightY = float.IsNaN(_groundRight) ? left : _groundRight;
                 axle.Y = (left + rightY) / 2f + (Layout.AxleY - Layout.Ground);
@@ -3928,6 +4643,14 @@ namespace TestTrailer
                     _lamps.Apply(_carLamps);
                 }
                 CopyDirt(_clock.Elapsed.TotalSeconds);
+                // its wheels and spare as that car's (0.0.50; the host's own in KeepIgnoring)
+                if (_clock.Elapsed.TotalSeconds >= _nextIgnore)
+                {
+                    _nextIgnore = _clock.Elapsed.TotalSeconds + IgnoreEvery;
+                    CopyBlocks();
+                    foreach (var spare in _spares)
+                        SpareBlocks(spare);
+                }
             }
             _ghostStarted = true;
             _ghostAt = pos;
@@ -3946,6 +4669,8 @@ namespace TestTrailer
                 foreach (var stand in _stands)
                     stand.Raise(frame);
             StandsVisuals();
+            foreach (var wheel in _wheels)
+                wheel.Ride(this, pos, rot, known);
             DrawParts(pos, rot, speed ?? 0f);
             // a drawn copy's tracks from rays under its wheels
             if (_tracks != null)
@@ -4030,6 +4755,10 @@ namespace TestTrailer
 
         public void Destroy()
         {
+#if TRAILER_TENT
+            try { TrailerCamp.Remove(this); }
+            catch (Exception e) { Once.Warn("tent removal", e.Message); }
+#endif
             TrailerHooks.Remove(_hooks);
             _hooks = null;
             try

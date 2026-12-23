@@ -7,6 +7,7 @@
 - the public texts (README.md, docs/**/*.md) use the short dash only, never the long one;
 - every Models/*.bin is the OTHM version Model.cs reads (TrailerModel.Version);
 - the built DLL embeds every Models/*.bin and Icons/*.png, byte for byte, under the names the code reads;
+- every line the player sees on the screen has its entry in the Chinese table (src/TestTrailer/Pure/Zh.cs, spec 58);
 - the built DLL finds every game member it names in each build of the game in ref/ (the current one and the beta of
   17 November 2026), by tools/bincheck of the oth-long-protector repository, called as its pr_check.py calls it.
 
@@ -20,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MOD = ROOT / "src" / "TestTrailer"
-DLL = MOD / "bin" / "Release" / "net6.0" / "TestTrailer.dll"
+DLL = MOD / "bin" / "Release" / "net6.0" / "OverlandTrailers.dll"
 BINCHECK_REPO = Path("/Users/letulip/Projects/Claude/oth-long-protector")
 GUARDED = ["Il2Cpp.GlobalCapsuleMask::get_capsuleRadius", "Il2Cpp.GlobalCapsuleMask::get_playerPos"]
 GAME_BUILDS = [ROOT / "ref" / "Il2CppAssemblies", ROOT / "ref" / "Il2CppAssemblies_beta_2026-11-17", ROOT / "ref" / "Il2CppAssemblies_beta_2026-12-05"]
@@ -118,6 +119,7 @@ def check_embedded(rep):
         return
     dll = DLL.read_bytes()
     items = [(p, f"TestTrailer.Models.{p.stem}.bin") for p in sorted((MOD / "Models").glob("*.bin"))]
+    items += [(p, f"TestTrailer.Fold.{p.stem}.bin") for p in sorted((MOD / "Fold").glob("*.bin"))]
     items += [(p, f"TestTrailer.Icons.{p.stem}.png") for p in sorted((MOD / "Icons").glob("*.png"))]
     for path, name in items:
         named = name.encode("utf-8") in dll
@@ -147,7 +149,7 @@ def check_bincheck(rep):
             rep.fail(f"ref/{build.name} not here: not checked against it")
             continue
         code, out = run(["dotnet", str(tool), str(build), str(DLL)])
-        m = re.search(r"== TestTrailer\.dll: (\d+) not in the interop", out)
+        m = re.search(r"== \w+\.dll: (\d+) not in the interop", out)
         missing = [l.strip() for l in out.splitlines() if l.startswith("    ")]
         if not m:
             rep.fail(f"bincheck against ref/{build.name}: no result ({out.strip()[-200:]})")
@@ -160,6 +162,87 @@ def check_bincheck(rep):
                   f"{len(unguarded)} missing: " + "; ".join(unguarded[:3]))
 
 
+# Spec 58: every line on the screen is put into Chinese by its English (Zh.Line). Each string literal that reaches the
+# screen – an argument of Notify or Look.Say, a refusal's or a tent's say, a reason a hitched trailer comes off for – with
+# its {holes} filled by a sample must be matched by some entry of the table. A few lines stay English on purpose: KEPT.
+SCREEN = re.compile(r'Notify\(|Look\.Say\(|\bsay = |\breason ?= ?"|\btext = |ParkedLine =>|\bmessage = |Refuse\(preset, ')
+LITERAL = re.compile(r'\$?"((?:[^"\\]|\\.)*)"')
+KEPT = [
+    "Fusion's physics step never called the wheels",  # a fault of the build, for the log and the owner
+    "its checks failed (",
+]
+
+
+def zh_table():
+    text = (MOD / "Pure" / "Zh.cs").read_text(encoding="utf-8")
+    rows = re.findall(r'\{ "(ot\.[\w.]+)", "((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)" \}', text)
+    patterns = []
+    for _id, english, _zh in rows:
+        parts, at = ["^"], 0
+        for m in re.finditer(r"\{(\w+)\}", english):
+            parts.append(re.escape(english[at:m.start()]))
+            parts.append(".+?")
+            at = m.end()
+        parts.append(re.escape(english[at:]) + "$")
+        patterns.append(re.compile("".join(parts)))
+    return rows, patterns
+
+
+def fill(literal):
+    # an interpolated string's {expr} (nested braces counted) as a sample word
+    out, depth = [], 0
+    for c in literal:
+        if c == "{":
+            depth += 1
+            if depth == 1:
+                out.append("7")
+        elif c == "}":
+            depth -= 1
+        elif depth == 0:
+            out.append(c)
+    return "".join(out).replace("\\u2026", "\u2026")
+
+
+def check_chinese(rep):
+    rows, patterns = zh_table()
+    lines = []
+    for path in sorted(MOD.rglob("*.cs")):
+        if "/obj/" in str(path) or "/bin/" in str(path) or path.name == "Zh.cs":
+            continue
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            code = line.split("//")[0] if not line.strip().startswith("//") else ""
+            if "MelonLogger" in code or not SCREEN.search(code):
+                continue
+            # a text = or message = is a line on the screen only where those files show it
+            if not re.search(r'Notify\(|Look\.Say\(|\bsay = |\breason ?= ?"|ParkedLine =>|Refuse\(preset, ', code) \
+                    and path.name not in ("Keeper.cs", "Ghosts.cs", "Coop.cs", "Finishes.cs"):
+                continue
+            found = LITERAL.findall(code)
+            if code.lstrip().startswith("Refuse(preset, ") or "Refuse(preset, " in code:
+                found = found[-1:]  # the first is the log's reason, the last what the player is told
+            for lit in found:
+                lines.append((f"{path.relative_to(ROOT)}:{n}", fill(lit)))
+    # the reasons a hitched trailer comes off for (Rig.Check): "Trailer unhitched and parked: " + the reason
+    trailer = (MOD / "Trailer.cs").read_text(encoding="utf-8").splitlines()
+    start = next(i for i, l in enumerate(trailer) if "public string Check(out bool park)" in l)
+    end = next(i for i, l in enumerate(trailer) if "public string ParkedCheck()" in l)
+    for i in range(start, end):
+        for lit in re.findall(r'return \$?"((?:[^"\\]|\\.)*)"', trailer[i]):
+            if "turned over ({" in lit:
+                continue  # its detail filled in below, as it reads
+            lines.append((f"src/TestTrailer/Trailer.cs:{i + 1}", fill(lit)))
+    # the turned-over details a reason carries (TurnOver.Over)
+    for lit in re.findall(r'\$"((?:[^"\\]|\\.)*)"', (MOD / "Pure" / "HitchReach.cs").read_text(encoding="utf-8")):
+        if "upright" in lit or "rolled" in lit:
+            for who in ("trailer", "car"):
+                lines.append(("src/TestTrailer/Pure/HitchReach.cs", f"the {who} turned over ({fill(lit)})"))
+    missing = [f"{where}: «{text}»" for where, text in lines
+               if re.search(r"[A-Za-z]{2}", text) and not text.startswith("v=1;") and not any(text.startswith(k) for k in KEPT)
+               and not any(p.match(text) for p in patterns)]
+    rep.check(not missing, f"every line on the screen has its Chinese ({len(lines)} lines, {len(rows)} entries)",
+              "no entry for " + "; ".join(missing))
+
+
 def main():
     rep = Report()
     if "--no-build" not in sys.argv:
@@ -170,6 +253,7 @@ def main():
     check_dashes(rep)
     check_models(rep)
     check_embedded(rep)
+    check_chinese(rep)
     check_bincheck(rep)
     print(f"\n{rep.passed} passed, {rep.failed} failed")
     return 1 if rep.failed else 0

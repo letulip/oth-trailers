@@ -22,7 +22,11 @@ namespace TestTrailer
             if (keyboard == null)
                 return;
             if (ProbeKey.Pressed(keyboard, Mod.ProbeKey.Value))
+            {
+                // spec 41: the player's mark – every parked trailer here says how it moves now
+                Rig.MarkAt = UnityEngine.Time.unscaledTimeAsDouble;
                 Probe.OnDemand();
+            }
             if (TrailerKey.Pressed(keyboard, Mod.Key.Value))
             {
                 if (keyboard.ctrlKey.isPressed)
@@ -34,7 +38,7 @@ namespace TestTrailer
             }
         }
 
-        private static bool Driving()
+        internal static bool Driving()
         {
             if (!GameInput.IsReady)
                 return false;
@@ -44,7 +48,7 @@ namespace TestTrailer
         }
 
         // A key named in the preferences (like T, F11, Numpad5), parsed when the name changes
-        private sealed class Slot
+        internal sealed class Slot
         {
             private string _name;
             private Key _key = Key.None;

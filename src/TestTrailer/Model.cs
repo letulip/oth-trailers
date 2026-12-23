@@ -30,10 +30,14 @@ namespace TestTrailer
         // The texture layout: a box projection, 1 per 4 m (the car's dirt and damage textures go on it)
         public System.Numerics.Vector2[] Uvs;
         public readonly List<(float r, float g, float b, float a, string material, int[] indices)> Parts = new();
+        // Of Parts, those drawn apart from the part of their name for the snow's scale (SnowScale), at the end
+        public readonly HashSet<int> Apart = new();
         public N3[] ColliderPositions;
         public int[] ColliderIndices;
         public int Triangles;
         public byte[] AoPng;
+        // Parts named so (spec 53, tools/author_parts.py) lie on no atlas: no livery and no shadow map go on them
+        public const string Plain = "PLAIN_";
 
         // The OTHM version this build reads (tools/bake_model.py writes it; tools/check.py compares Models/*.bin with it)
         public const int Version = 5;
@@ -111,6 +115,15 @@ namespace TestTrailer
                     }
                     model.Parts.Add((r, g, b, a, material, indices));
                     model.Triangles += indices.Length / 3;
+                }
+                for (int p = 0; p < parts; p++)
+                {
+                    var part = model.Parts[p];
+                    if (SnowScale.Split(name, part.material, model.Positions, model.Uvs, part.indices) is not { } two)
+                        continue;
+                    model.Parts[p] = (part.r, part.g, part.b, part.a, part.material, two.left);
+                    model.Apart.Add(model.Parts.Count);
+                    model.Parts.Add((part.r, part.g, part.b, part.a, part.material, two.apart));
                 }
                 int hull = reader.ReadInt32();
                 model.ColliderPositions = new N3[hull];

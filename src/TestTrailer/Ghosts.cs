@@ -30,6 +30,15 @@ namespace TestTrailer
         private static bool _hinted;
 
         // This player's own parked trailer as drawn here, or null
+        internal static Rig Own => Coop.Me < 0 ? null : Drawn.Values.FirstOrDefault(g => g.Item?.Owner == Coop.Me)?.Rig;
+
+#if TRAILER_TENT
+        internal static IEnumerable<(Rig rig,int owner)> CampRigs()
+        {
+            foreach(var g in Drawn.Values)
+                if(g.Item!=null && g.Rig!=null) yield return (g.Rig,g.Item.Owner);
+        }
+#endif
         public static Rig OwnParked
         {
             get
@@ -195,6 +204,7 @@ namespace TestTrailer
                 try
                 {
                     ghost.Rig.DrawGhost();
+                    ghost.Rig.Weather(Cars.OfPlayer(ghost.Item.Owner));
                     if (ghost.Item.Owner == Coop.Me && !ghost.Item.Parked)
                         ownHitched = ghost.Item;
                 }
@@ -252,7 +262,7 @@ namespace TestTrailer
                 return;
             }
             float speed = car.Speed(out _);
-            bool ready = reach.Across <= Keeper.HitchAcross && reach.Height <= own.HitchHeightLimit && Math.Abs(reach.Yaw) <= Keeper.HitchYaw &&
+            bool ready = reach.Across <= Mod.HitchReachHere && reach.Height <= own.HitchHeightLimit && Math.Abs(reach.Yaw) <= Keeper.HitchYaw &&
                          !float.IsNaN(speed) && speed < Keeper.HitchSpeed;
             if (ready && !_hinted)
             {
@@ -261,7 +271,7 @@ namespace TestTrailer
                                 $"{reach.Height:0.00} m in height – «{Mod.Key.Value} – hitch» (the host checks again on T)");
                 Look.Say($"{Mod.Key.Value} – hitch");
             }
-            else if (!ready && (reach.Across > 2f * Keeper.HitchAcross || reach.Height > 2f * own.HitchHeightLimit))
+            else if (!ready && (reach.Across > 2f * Mod.HitchReachHere || reach.Height > 2f * own.HitchHeightLimit))
                 _hinted = false;
         }
     }

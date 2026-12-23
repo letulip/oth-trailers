@@ -102,12 +102,12 @@ def analyse(path):
     text = Path(path).read_text(encoding="utf-8", errors="replace")
     lines = text.splitlines()
     out = []
-    versions = re.findall(r"TestTrailer v(\S+)", text)
+    versions = re.findall(r"(?:TestTrailer|Overland Trailers) v(\S+)", text)
     worlds = [l for l in lines if re.search(TT + r"world: profile", l)]
     areas = Counter(m.group(1) for l in worlds for m in [re.search(r"(?:area|map) '([^']*)'", l)] if m)
-    warnings = [l for l in lines if re.search(r"\[WARNING\] \[TestTrailer\]", l)]
-    errors = [l for l in lines if re.search(r"\[ERROR\] \[TestTrailer\]", l)]
-    failed = [l for l in lines if "[TestTrailer]" in l and "Test Trailer probe" not in l
+    warnings = [l for l in lines if re.search(r"\[WARNING\] \[(?:TestTrailer|Overland Trailers)\]", l)]
+    errors = [l for l in lines if re.search(r"\[ERROR\] \[(?:TestTrailer|Overland Trailers)\]", l)]
+    failed = [l for l in lines if ("[TestTrailer]" in l or "[Overland Trailers]" in l) and "Test Trailer probe" not in l
               and re.search(r"Exception|failed \(|failed:", l)]
     out.append(f"== {Path(path).name}")
     out.append(f"version: {', '.join(sorted(set(versions))) or 'not found'} ({len(versions)} game start{'s' if len(versions) != 1 else ''}); "
@@ -179,11 +179,12 @@ def analyse(path):
     # parking, detaches, rollovers
     parks = [re.sub(r".*asleep when still – ", "", l) for l in lines if re.search(TT + r"parked at \(", l)]
     reasons = Counter(short(p.split(";")[0]) for p in parks)
-    rollovers = sum(1 for p in parks if "turned over" in p)
+    rollovers = sum(1 for p in parks if "turned over" in p) + sum(1 for l in lines if re.search(TT + r"the parked trailer turned over", l))
+    rescued = [l for l in lines if re.search(TT + r"the parked trailer .*put back where it last stood", l)]
     detaches = {r: n for r, n in reasons.items() if r != "unhitched by the key"}
     out.append(f"parked {len(parks)} time{'s' if len(parks) != 1 else ''}: unhitched by the key {reasons.get('unhitched by the key', 0)}, "
                f"detached {sum(detaches.values())}" + (": " + "; ".join(f"{r} ×{n}" for r, n in detaches.items()) if detaches else ""))
-    out.append(f"rollovers: {rollovers} (put back on its wheels)")
+    out.append(f"rollovers: {rollovers}; put back from under the ground: {len(rescued)}")
 
     # held and never let go: a hold started, then neither let go nor ended before the next trailer or the log's end
     never, pending = 0, False
@@ -231,7 +232,38 @@ def analyse(path):
                f"(the largest {lamp_max['tail']:.2f}/{lamp_max['brake']:.2f}/{lamp_max['reverse']:.2f}); "
                f"lamps lines {sum(1 for l in lines if re.search(TT + r'lamps: ', l))}")
     out.extend(perf_summary(lines))
+    out.extend(corrections_summary(lines))
     return out, text
+
+
+# A guest's own car corrected (Ghosts.Corrections): towing each size against the baseline without a trailer, moving at
+# 5 km/h or more. Whether the trailer's pull, unknown to the guest's prediction, adds corrections is read here.
+CORRECTED = re.compile(r"guest: (?:towing (?P<size>\w) behind '[^']*'|'[^']*') \((?P<kmh>[\d.]+) km/h\); own car corrected (?P<n>\d+) times"
+                       r".*? in the last (?P<s>\d+) s in (?P<frames>\d+) frames.*?the largest (?P<largest>[\d.]+) m")
+
+
+def corrections_summary(lines):
+    rows = [m for l in lines for m in [CORRECTED.search(l)] if m]
+    if not rows:
+        return ["guest corrections: none (not a guest, or a version without the count)"]
+    groups = {}
+    for m in rows:
+        if float(m.group("kmh")) < 5:
+            continue
+        groups.setdefault(f"towing {m.group('size')}" if m.group("size") else "no trailer", []).append(m)
+    if not groups:
+        return ["guest corrections: none while moving"]
+    out = ["guest corrections, own car moving at 5 km/h or more (more than 5 cm off its path):"]
+    for key in sorted(groups, key=lambda k: (k != "no trailer", k)):
+        ms = groups[key]
+        n = sum(int(m.group("n")) for m in ms)
+        s = sum(int(m.group("s")) for m in ms)
+        frames = sum(int(m.group("frames")) for m in ms)
+        largest = sorted(float(m.group("largest")) for m in ms)
+        thin = " – too little to compare (under 5 min)" if s < 300 else ""
+        out.append(f"  {key}: {s} s, {n / max(s, 1):.2f} a second, {pct(n, frames)} of the judged frames; the largest a line median "
+                   f"{largest[len(largest) // 2]:.2f} m, at most {largest[-1]:.2f} m{thin}")
+    return out
 
 
 # spec 37: the 10 s frame-rate lines, the windows with a trailer against those without, by the game's mode

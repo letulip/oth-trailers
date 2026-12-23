@@ -830,9 +830,10 @@ layout are unchanged. `Dirt` adds «the car's damage layout: …» at hitching a
   rebound damper while extending. The bump stop on rebound only 0.3 of its spring (`BumpRebound`). The «wheels:» line's
   bump part ends «shocks rebound 2 × compression within c·dt/m 0.5: compression … N·s/m, rebound … N·s/m (c·dt/m … / …
   on … kg)».
-- **Spares** (`Rig.CopySpare`): the car's `Visual/Rear/SpareWheel/spare_wheel_rear` under its cosmetic parts; radius =
-  half the sum of its largest mesh's two larger extents at its own scale; scale 0.40 / radius; turned `SpareTurn⁻¹ ×
-  (car⁻¹ × the spare's rotation)`; centred by its first renderer's bounds; blocks from its renderers, or the road wheel's
+- **Spares** (`Rig.CopySpare`): the car's `Visual/Rear/SpareWheel/spare_wheel_rear` under its cosmetic parts (0.0.45: or
+  that group's `<car>_wheel`, `Measure.RearSpare`); radius =
+  half the sum of its largest mesh's two larger extents in the spare's own space; scale 0.40 / radius; upright, its outer
+  face to the back (`SparePose.Turn`; 0.0.44: its turn and scale on the car not read, spec 44); centred by its first renderer's bounds; blocks from its renderers, or the road wheel's
   when it is inactive and its blocks are empty. The «wheels:» line: «n of n spares: the car's own rear spare '…'[ (not
   fitted)], drawn radius … m scaled by …, its own blocks / the road wheel's blocks …».
 - **Map** (`MapMark`): many icons, one per parked trailer (`Trailer.MapIcon` lists them: own, the host's keepers, the

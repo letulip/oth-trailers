@@ -33,6 +33,8 @@ namespace TestTrailer
         private bool _anchored;
         public float Force, Largest;
         public bool Sliding;
+        // 0.0.42 (spec 42): its grip in the ground's plane and its stick point's offset this step, for the settling line
+        public float PlaneForce, Held;
 
         public CornerStand(TrailerModel.Stand baked, N3 model, float maxForce)
         {
@@ -154,6 +156,7 @@ namespace TestTrailer
         public void Step(Rig rig, N3 position, NQ rotation)
         {
             Force = 0f;
+            PlaneForce = Held = 0f;
             Sliding = false;
             if (!Down || _k <= 0f)
                 return;
@@ -203,6 +206,8 @@ namespace TestTrailer
             }
             rig.Body.AddForceAtPosition(Rig.U(normal * force + grip), Rig.U(foot), ForceMode.Force);
             Force = force;
+            PlaneForce = grip.Length();
+            Held = d.Length();
             Largest = Math.Max(Largest, force);
         }
 
